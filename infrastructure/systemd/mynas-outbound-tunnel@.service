@@ -1,0 +1,23 @@
+[Unit]
+Description=MyNAS future outbound tunnel client for device %i
+After=network-online.target mynas.service
+Wants=network-online.target
+ConditionPathExists=/etc/mynas/mynas-tunnel.env
+
+[Service]
+Type=simple
+User=mynas
+Group=mynas
+EnvironmentFile=/etc/mynas/mynas-tunnel.env
+ExecStart=/usr/local/lib/mynas/mynas-tunnel-client --data-root /mnt/mynas-data --device-id %i
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/mynas-data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# Raspberry Pi OS package-managed PostgreSQL is already provided by postgresql.service.
+# This drop-in example should only be used after confirming the installed unit name/version.
+[Unit]
+Description=MyNAS PostgreSQL dependency note
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start postgresql.service
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

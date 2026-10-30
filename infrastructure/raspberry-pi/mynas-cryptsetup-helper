@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Root-owned helper. It accepts a drive password only through stdin.
+# Install mode: root:root 0750; grant the mynas account this exact command via sudoers.
+ACTION="${1:-}"
+DEVICE="${2:-}"
+MAPPER="${3:-}"
+
+if [[ "${ACTION}" != "open" ]]; then
+  echo "Unsupported storage action" >&2
+  exit 64
+fi
+
+if [[ ! "${DEVICE}" =~ ^/dev/[A-Za-z0-9._/-]+$ ]] || [[ ! -b "${DEVICE}" ]]; then
+  echo "Invalid block device" >&2
+  exit 65
+fi
+
+if [[ ! "${MAPPER}" =~ ^mynas-[a-f0-9]{16}$ ]]; then
+  echo "Invalid mapper name" >&2
+  exit 66
+fi
+
+exec /usr/sbin/cryptsetup open --key-file=- "${DEVICE}" "${MAPPER}"

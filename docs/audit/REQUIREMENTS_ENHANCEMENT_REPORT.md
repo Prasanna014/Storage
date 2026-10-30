@@ -1,0 +1,3 @@
+# Requirements Enhancement Report
+
+The separate enhancement tracker is [Requirements_Enhancement_Suggestions/README.md](../../Requirements_Enhancement_Suggestions/README.md). It proposes supply-chain security, time synchronization, privacy/data export, recovery objectives, power-loss protection, an accessibility conformance target, and retention policies. These are additional recommendations only; they do not modify or override the source requirements.

@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mynas-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mynas
+      POSTGRES_USER: mynas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}
+    volumes:
+      - mynas-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mynas -d mynas"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+    container_name: mynas-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://mynas:${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}@postgres:5432/mynas?schema=public
+      MYNAS_DATABASE_REQUIRED: "false"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      MYNAS_INITIAL_ADMIN_USERNAME: ${MYNAS_INITIAL_ADMIN_USERNAME:?MYNAS_INITIAL_ADMIN_USERNAME must be set}
+      MYNAS_INITIAL_ADMIN_PASSWORD: ${MYNAS_INITIAL_ADMIN_PASSWORD:?MYNAS_INITIAL_ADMIN_PASSWORD must be set}
+      MYNAS_STORAGE_MASTER_KEY: ${MYNAS_STORAGE_MASTER_KEY:?MYNAS_STORAGE_MASTER_KEY must be set}
+      MYNAS_DATA_ROOT: /mnt/mynas-data
+      MYNAS_REQUIRE_MOUNTED_STORAGE: "true"
+      MYNAS_BACKUP_ROOT: /mnt/mynas-backups
+      MYNAS_WEB_ROOT: /app/frontend/web
+      MYNAS_PUBLIC_URL: ${MYNAS_PUBLIC_URL:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    user: "${MYNAS_UID:-1000}:${MYNAS_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${MYNAS_DATA_ROOT:-/mnt/mynas-data}
+        target: /mnt/mynas-data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MYNAS_BACKUP_ROOT:-/mnt/mynas-backups}
+        target: /mnt/mynas-backups
+        bind:
+          create_host_path: false
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mynas-postgres:

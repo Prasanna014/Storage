@@ -1,0 +1,3 @@
+# Install as root:root mode 0440 at /etc/sudoers.d/mynas-storage-unlock.
+# This permits only the fixed MyNAS helper, never arbitrary cryptsetup commands.
+mynas ALL=(root) NOPASSWD: /usr/local/lib/mynas/mynas-cryptsetup-helper open *

@@ -1,0 +1,13 @@
+# Not enableable with the current repository.
+# Current Nest backend serves frontend/web statically on the same port as the API.
+# Keep this only as a future reverse-proxy/static-site service placeholder.
+[Unit]
+Description=MyNAS frontend static service (future)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/false
+
+[Install]
+WantedBy=multi-user.target

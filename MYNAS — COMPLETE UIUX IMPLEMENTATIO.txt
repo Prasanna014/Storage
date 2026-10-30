@@ -1,0 +1,1836 @@
+MYNAS — COMPLETE UI/UX IMPLEMENTATION INSTRUCTION
+You are building MyNAS, a production-quality private NAS + personal cloud platform.
+IMPORTANT:
+This is NOT a simple UI mockup.
+Build the UI as a real, functional application where buttons, navigation, forms, permissions, uploads, downloads, sharing, user management, authentication, backup, audit logs, remote access and device status are designed to connect to real backend functionality.
+Use the provided MyNAS reference UI/design as the visual source of truth.
+The final application must look and behave like a polished commercial product similar in quality and usability to modern products such as Google Photos, Google Drive, Dropbox and premium NAS applications, while maintaining the MyNAS branding.
+Do not create a generic admin dashboard.
+The product must feel like:
+MyNAS — Your Private Cloud
+The Raspberry Pi NAS appliance remains physically at the customer’s home/fixed location.
+The customer can access the NAS remotely from anywhere through the Internet.
+The customer provides the HDD/SSD.
+We, the company, pre-install and configure the Raspberry Pi/NAS software before selling the device.
+Customers should NOT need to install Linux, Docker, PostgreSQL, NAS software, VPN software or configure router port forwarding.
+
+1. PRODUCT MODEL
+The product consists of:
+Company-provisioned Raspberry Pi NAS appliance.
+Customer-provided HDD/SSD.
+MyNAS web application.
+MyNAS mobile application.
+Secure remote-access infrastructure.
+User/account management.
+Family and temporary-user management.
+File/photo/video/document management.
+Automatic mobile backup.
+Storage management.
+Audit logging.
+Notifications.
+Device monitoring.
+Architecture:
+Customer’s phone/laptop
+|
+| Internet
+v
+Secure MyNAS remote infrastructure
+|
+| Secure connection
+v
+Customer’s MyNAS Raspberry Pi at home
+|
+v
+Customer HDD/SSD
+|
++– Photos
++– Videos
++– Documents
++– Music
++– Archives
++– Other files
+The NAS should remain at home while the customer can access their files from another city or another country.
+
+2. DESIGN REQUIREMENT
+Create a premium, modern and attractive UI.
+The UI must be:
+Clean
+Modern
+Premium
+Consumer friendly
+Professional
+Responsive
+Fast-looking
+Easy for non-technical users
+Consistent between Web and Mobile
+Avoid:
+Old-fashioned NAS interfaces
+Cluttered enterprise dashboards
+Excessive tables
+Tiny text
+Too many colors
+Excessive borders
+Confusing technical terminology
+Unnecessary configuration screens
+Use:
+White/light backgrounds
+Soft gray/blue-gray surfaces
+Blue primary brand color
+Rounded cards
+Subtle shadows
+Clear spacing
+Modern icons
+Strong visual hierarchy
+Attractive file/media thumbnails
+The UI should closely follow the supplied MyNAS reference design.
+Do not replace the reference design with a generic template.
+
+3. BRANDING
+Product name:
+MyNAS
+Primary tagline:
+Your Private Cloud
+Supporting message:
+Your files. Your family. Always with you.
+Use MyNAS consistently throughout:
+Web
+Mobile
+Login
+Emails
+Notifications
+Device screens
+Settings
+User management
+
+4. TYPOGRAPHY
+Use:
+Inter
+or:
+SF Pro equivalent / system-ui fallback.
+Typography hierarchy:
+Page title:
+Large and bold.
+Section title:
+Medium/bold.
+Card title:
+Medium.
+Normal content:
+Regular.
+Metadata:
+Small and subtle.
+Status:
+Small/medium with clear color.
+Maintain consistent typography across Web and Mobile.
+
+5. COLOR SYSTEM
+Primary:
+Blue.
+Use blue for:
+Primary buttons
+Active navigation
+Links
+Progress
+Selected states
+Important actions
+Status colors:
+Green:
+Online
+Healthy
+Success
+Red:
+Error
+Danger
+Offline
+Orange:
+Warning
+Expiring
+Blue:
+Information
+Active
+Gray:
+Disabled
+Inactive
+Do not use excessive gradients.
+
+6. WEB APPLICATION STRUCTURE
+Desktop layout:
+
+| MyNAS | Search files… | Notification | User |
+| | |
+
+
+| Home | |
+
+
+| Files | |
+
+
+| Photos| MAIN CONTENT |
+
+
+| Videos| |
+
+
+| Music | |
+
+
+| Docs | |
+
+
+| Shared| |
+
+
+| Fav | |
+
+
+| Trash | |
+
+
+| | |
+
+
+| USERS | |
+
+
+| Users | |
+
+
+| Share | |
+
+
+| Audit | |
+
+
+| | |
+
+
+| SYSTEM| |
+
+
+| Storage| |
+
+
+| Health | |
+
+
+| Settings| |
+Desktop sidebar must be clean.
+Use icons + labels.
+Selected page must have:
+Soft blue background
+Blue icon
+Blue text
+Clear active state
+
+7. TOP NAVIGATION
+Top navigation:
+Left:
+Sidebar toggle
+MyNAS logo
+Center:
+Global search:
+“Search files, photos, videos…”
+Search should eventually search:
+Files
+Photos
+Videos
+Documents
+Audio
+Users
+Shared items
+Right:
+Notifications
+Help
+User avatar
+User name
+Account menu
+Profile menu:
+My Profile
+Account Settings
+Security
+Activity
+Logout
+
+8. DASHBOARD
+Create an attractive dashboard.
+Top cards:
+Total Storage
+4 TB
+1.2 TB used
+Photos
+12,834
+Videos
+2,426
+Documents
+1,205
+Family Users
+5
+These are examples only.
+Do not hardcode these values in production.
+Dashboard data must come from backend APIs.
+Storage card must show:
+Total
+Used
+Free
+Percentage
+Progress bar
+Cards should be clickable.
+Example:
+Photos card -> Photos page.
+Videos card -> Videos page.
+Users card -> Users page.
+
+9. RECENT FILES
+Dashboard section:
+Recent Files
+View All
+Show:
+File thumbnail/icon
+Filename
+Type
+Date/time
+Size where appropriate
+Support:
+Photos
+Videos
+PDFs
+Word
+Excel
+PowerPoint
+Audio
+ZIP
+RAR
+7Z
+Text
+Code
+Unknown files
+Video thumbnails should have play icon + duration.
+
+10. FILE MANAGER
+Create a modern Google Drive-like file manager.
+Breadcrumb:
+Files > Family > Vacation 2026
+Toolbar:
+Back
+Upload
+New Folder
+Search
+Sort
+View
+Support:
+Grid view
+List view
+List:
+Name
+Type
+Size
+Modified
+Example:
+Photos
+Videos
+Beach.mp4
+Sunset.jpg
+Travel.pdf
+Budget.xlsx
+Music.mp3
+All values must eventually come from backend APIs.
+
+11. FILE CONTEXT MENU
+Every file/folder should support actions according to permissions:
+Open
+Preview
+Download
+Share
+Rename
+Move
+Copy
+Favorite
+Details
+Delete
+Do not display actions the user cannot perform.
+However:
+IMPORTANT:
+Hiding a button in frontend is NOT security.
+Backend must independently verify permissions.
+
+12. FILE TYPES
+The system must support all normal file types.
+Do not restrict the product only to photos and videos.
+Support arbitrary files such as:
+JPG
+PNG
+WEBP
+HEIC
+GIF
+MP4
+MOV
+AVI
+MKV
+WEBM
+MPEG
+MP3
+WAV
+FLAC
+PDF
+DOC
+DOCX
+XLS
+XLSX
+PPT
+PPTX
+TXT
+CSV
+JSON
+XML
+ZIP
+RAR
+7Z
+TAR
+GZ
+ISO
+Source code
+Configuration files
+Unknown/custom extensions
+Unknown files must still be uploadable, stored, downloaded and managed normally.
+
+13. UPLOAD
+Upload UI:
+Upload Files
+Upload Folder
+Show progress:
+Uploading…
+Vacation.mp4
+1.2 GB
+██████████████░░░░
+72%
+Pause
+Cancel
+Support:
+Multiple files
+Folder uploads
+Large files
+Progress
+Retry
+Pause/resume where supported
+Failed uploads
+Duplicate detection
+Network interruption recovery
+Upload queue
+Never freeze the UI during uploads.
+
+14. PHOTO GALLERY
+Create a premium photo gallery.
+Tabs:
+Moments
+Albums
+People
+Places
+Support:
+Grid
+Timeline
+Multi-select
+Favorite
+Share
+Download
+Delete
+Album
+Slideshow
+Fullscreen
+Use attractive thumbnails.
+
+15. FULL-SCREEN PHOTO VIEWER
+Controls:
+Back
+Download
+Share
+Favorite
+Info
+Delete
+Support:
+Zoom
+Previous
+Next
+Keyboard navigation on Web
+Swipe navigation on Mobile
+
+16. VIDEO PLAYER
+Create a premium video player.
+Controls:
+Play
+Pause
+Timeline
+Volume
+Playback speed
+Fullscreen
+Picture-in-picture where supported
+Subtitles where available
+Settings
+Display:
+01:24 / 02:34
+Support video streaming.
+Original video must never be modified.
+
+17. VIDEO FORMAT SUPPORT
+The application must support common video formats and should be designed for future extensibility.
+At minimum handle:
+MP4
+MOV
+MKV
+AVI
+WEBM
+MPEG
+M4V
+TS
+If browser-native playback is unavailable:
+Use appropriate backend/media processing.
+Never destroy the original video.
+If transcoding is required:
+Original file remains untouched.
+
+18. DOCUMENT VIEWER
+Where browser preview is supported:
+Display preview.
+For unsupported files:
+Preview unavailable.
+[Download File]
+Never pretend an unsupported file can be previewed.
+
+19. MOBILE APPLICATION
+Do NOT simply shrink the desktop UI.
+Create a proper mobile UI.
+Use bottom navigation:
+Home
+Files
+Photos
+Shared
+More
+The mobile application must feel like the same MyNAS product but optimized for touch.
+
+20. MOBILE HOME
+Example:
+MyNAS
+Search files, photos, videos…
+Photos       Videos
+12,834       2,426
+Documents   Music
+1,205       532
+Recent Files
+IMG_1234.jpg
+Vacation.mp4
+Project.pdf
+Family Photo.jpg
+Song.mp3
+Use touch-friendly cards.
+
+21. MOBILE PHOTOS
+Tabs:
+All
+Albums
+People
+Places
+Use responsive photo grid.
+Support:
+Select
+Share
+Download
+Favorite
+Delete
+Album
+
+22. MOBILE BACKUP
+This is a core feature.
+Screen:
+Backup
+Camera Backup
+Keep your photos and videos safe
+in your private cloud.
+Backup Photos       ON
+Backup Videos       ON
+Wi-Fi Only          ON
+Screenshots         OFF
+Show:
+Last backup:
+Today 9:31 AM
+Pending:
+23 files
+Backed up:
+12,834 files
+Button:
+Backup Now
+Support:
+Automatic backup
+Manual backup
+Wi-Fi only
+Mobile data option
+Retry
+Failed uploads
+Background backup where mobile OS permits
+Resume
+Duplicate detection
+Upload progress
+
+23. REMOTE NAS ACCESS
+The NAS physically stays at home.
+The user can be:
+At home
+At office
+In another city
+In another country
+and still access their NAS.
+Home:
+Phone
+|
+Home Wi-Fi
+|
+NAS
+Remote:
+Phone
+|
+Internet
+|
+Secure MyNAS remote infrastructure
+|
+NAS at home
+The user should not need:
+IP address
+Port forwarding
+DDNS
+VPN installation
+Router configuration
+Technical networking knowledge
+
+24. NAS STATUS
+Show:
+Home NAS
+● Online
+Storage:
+2.4 TB / 4 TB
+Last backup:
+Today 9:31 AM
+Offline:
+Home NAS
+○ Offline
+Last seen:
+Today 8:42 PM
+Differentiate:
+NAS offline
+Home Internet offline
+HDD disconnected
+Storage unavailable
+Remote connection unavailable
+
+25. REMOTE UPLOAD
+Customer should be able to upload photos/videos while far away.
+Example:
+Phone
+|
+Internet
+|
+Secure remote connection
+|
+NAS at home
+|
+HDD/SSD
+The original file is stored on the home HDD/SSD.
+
+26. REMOTE DOWNLOAD
+Users should be able to download files remotely.
+Support:
+Single file
+Multiple files
+Photos
+Videos
+Documents
+Archives
+Large downloads should use appropriate streaming/resume mechanisms.
+
+27. REMOTE STREAMING
+Users should be able to stream supported videos stored at home while away.
+Network-aware behavior should eventually support:
+Original
+or
+Remuxed
+or
+Transcoded
+depending on device and network capabilities.
+Original media must remain unchanged.
+
+28. REMOTE FAILURE STATES
+If NAS is offline:
+Home NAS
+○ Offline
+Last seen:
+Today 7:32 PM
+Do not falsely show files as available when the NAS cannot be reached.
+If NAS reconnects:
+NAS online
+Secure connection established
+Pending operations evaluated
+Backup queue resumes
+Metadata refreshed
+
+29. LOGIN
+Create premium login page.
+MyNAS
+Your Private Cloud
+Email Login | Login with OTP
+Email address
+[____________]
+Password
+[____________]
+Forgot password?
+[Sign In]
+Don’t have an account?
+Contact your family administrator.
+
+30. OTP LOGIN
+Support:
+Login with OTP
+Email
+[____________]
+[Send OTP]
+OTP
+[______]
+[Verify & Continue]
+OTP must:
+Expire
+Be single-use
+Have attempt limits
+Be rate-limited
+Never be logged
+Never be stored insecurely
+
+31. MULTI-USER FAMILY SYSTEM
+Every person must have their own individual account.
+NEVER create one shared family username/password.
+Example:
+Main Family Admin
+mother@example.com
+father@example.com
+child@example.com
+temporary-user
+Each user must have:
+Unique user ID
+Unique username
+Email
+Phone where applicable
+Account type
+Permissions
+Status
+Audit history
+
+32. ACCOUNT TYPES
+Support:
+PERMANENT_FAMILY_USER
+TEMPORARY_USER
+The main family administrator has administrative authority.
+Permanent users are intended for lifelong/long-term access.
+Temporary users have explicit expiration.
+
+33. MAIN FAMILY ADMIN
+Admin can:
+Create permanent users
+Create temporary users
+Disable users
+Re-enable users
+Reset passwords
+Manage permissions
+Manage folders
+Manage shares
+Revoke temporary access
+Extend temporary access
+View audit logs
+Manage security
+Manage email/phone verification
+Manage device settings
+Admin must NOT be able to see another user’s existing password.
+Password reset should generate a new credential/recovery process.
+
+34. PERMANENT FAMILY USERS
+Permanent user:
+Account type:
+PERMANENT
+Expiration:
+NONE
+Status:
+ACTIVE
+Permanent user remains active until explicitly disabled/removed.
+
+35. PERMANENT USER CREATION
+Admin enters:
+Full Name
+Username
+Email
+Phone
+Account Type = Permanent
+Permissions
+System verifies email.
+Optional/required phone verification depending on security configuration.
+Permanent user should start with:
+PASSWORD_SETUP_REQUIRED
+Do NOT assign a common reusable password.
+
+36. PERMANENT USER PASSWORD
+Permanent user should not receive a permanent plaintext password through SMS/email.
+Instead:
+Account created
+|
+Email OTP verification
+|
+Password setup
+|
+User creates own password
+|
+Account activated
+The user can later use:
+Password
+or
+Email OTP recovery
+
+37. TEMPORARY USERS
+Temporary users can be:
+Guests
+Friends
+Contractors
+Visitors
+Event participants
+External collaborators
+Temporary family access
+Example:
+Temporary User
+Username:
+guest-abc123
+Start:
+24 Sep 2026
+End:
+30 Sep 2026
+
+38. FAMILY MEMBERS CAN CREATE TEMP USERS
+Every permanent family user MAY be allowed to create temporary users if the main administrator grants that permission.
+Example:
+Main Admin
+|
++– Permanent A
+|      +– Temporary A1
+|      +– Temporary A2
+|
++– Permanent B
+|      +– Temporary B1
+|
++– Permanent C
+Each temporary user must record:
+created_by_user_id
+created_at
+expires_at
+status
+The main administrator can see all temporary users.
+A permanent user should normally be able to manage temporary users they created, if allowed.
+
+39. DELEGATED PERMISSIONS
+Permanent users are NOT automatically administrators.
+Example:
+Family Member Permissions:
+Can create temporary users: YES
+Can manage own temporary users: YES
+Can manage other permanent users: NO
+Can reset permanent passwords: NO
+Can view all audit logs: NO
+Can create share links: YES
+Admin can configure these permissions.
+
+40. TEMPORARY USER PERMISSIONS
+Temporary-user creation must show granular checkboxes.
+Example:
+Create Temporary User
+Name:
+[Guest Rahul]
+Email:
+[rahul@example.com]
+Phone:
+[+91 XXXXX XXXXX]
+Access duration:
+Start:
+[24 Sep 2026]
+End:
+[30 Sep 2026]
+Permissions:
+☑ View
+☑ Download
+☐ Upload
+☐ Edit
+☐ Rename
+☐ Move
+☐ Copy
+☐ Delete
+☐ Share
+☐ Create folders
+☐ Favorite
+☐ Access Trash
+Folders:
+☑ Family/Vacation-2026
+☑ Family/Photos
+☐ Private
+☐ Admin
+
+41. PERMISSION DEFINITIONS
+VIEW:
+Browse files/folders
+Preview media
+Stream videos
+DOWNLOAD:
+Download files.
+UPLOAD:
+Upload new files.
+EDIT:
+Modify content only where supported.
+RENAME:
+Rename files/folders.
+MOVE:
+Move files/folders.
+COPY:
+Copy files.
+DELETE:
+Delete/move to trash according to policy.
+SHARE:
+Create share links.
+CREATE_FOLDER:
+Create folders.
+FAVORITE:
+Add to favorites.
+TRASH_ACCESS:
+Access trash.
+
+42. PERMISSION ENFORCEMENT
+If:
+VIEW = YES
+DOWNLOAD = NO
+Then:
+Preview = allowed
+Download = denied
+If:
+DOWNLOAD = YES
+VIEW = NO
+Handle intentionally.
+Backend must always enforce effective permissions.
+Frontend hiding buttons is NOT enough.
+
+43. TEMPORARY CREDENTIAL DELIVERY
+Temporary users may receive credentials through:
+Email
+SMS
+Email + SMS
+Example:
+Temporary access created.
+Username:
+guest-abc123
+Temporary password:
+
+Expires:
+30 Sep 2026
+[Send by Email]
+[Send by SMS]
+[Send Both]
+Credentials must not appear in audit logs.
+
+44. TEMPORARY PASSWORD
+Generate secure random temporary password.
+Temporary password may be sent through configured verified channel.
+Prefer:
+Temporary password
+|
+First login
+|
+Optional/required password change
+depending on security policy.
+Never store plaintext password.
+
+45. TEMPORARY WEB LINK
+Support secure share links.
+Example:
+https://cloud.example.com/access/
+Never place:
+Password
+Filesystem path
+Sensitive database ID
+inside the URL.
+Link metadata:
+Share ID
+Created by
+Target file/folder
+Permissions
+Created time
+Expiration
+Recipient
+Status
+
+46. TEMPORARY LINK + LOGIN
+If credentials are required:
+Open link
+|
+Login
+|
+Username
+|
+Temporary password or OTP
+|
+Permission validation
+|
+Access
+The link itself must not bypass authentication unless explicitly configured as a secure passwordless share.
+
+47. TEMPORARY EXPIRATION
+Temporary access must expire server-side.
+At expiration:
+Login denied
+Share invalid
+API tokens invalid
+New downloads denied
+Existing sessions handled according to security policy
+Do not rely on the client device clock.
+
+48. TEMPORARY EXTENSION
+Authorized user can extend:
+Old expiry:
+30 Sep
+New expiry:
+05 Oct
+Record this action in audit logs.
+
+49. PASSWORD RESET
+Permanent users must support:
+Admin reset.
+Email OTP recovery.
+Admin:
+Users
+|
+Select user
+|
+Reset password
+|
+Confirm
+|
+Send reset/activation flow
+Admin must never see existing password.
+User:
+Forgot password
+|
+Email
+|
+OTP
+|
+New password
+|
+Login
+
+50. PHONE OTP
+Support phone verification/recovery where enabled.
+Display masked phone numbers:
++91 ******1234
+Never display full phone number unnecessarily.
+
+51. CREDENTIAL NOTIFICATIONS
+Permanent user:
+Account created.
+Username:
+person@example.com
+Please verify your email and create your password.
+Temporary user:
+NAS temporary access
+Username:
+guest-abc123
+Temporary password:
+
+Access expires:
+30 Sep 2026
+Never put reusable passwords in URLs.
+
+52. ACCOUNT STATES
+Support:
+PENDING
+ACTIVE
+PASSWORD_SETUP_REQUIRED
+DISABLED
+LOCKED
+EXPIRED
+DELETED
+Temporary:
+TEMPORARY_ACTIVE
+TEMPORARY_EXPIRED
+TEMPORARY_REVOKED
+
+53. AUDIT LOGGING
+Audit authentication events:
+LOGIN_SUCCESS
+LOGIN_FAILED
+OTP_REQUESTED
+OTP_VERIFIED
+OTP_FAILED
+PASSWORD_CHANGED
+PASSWORD_RESET_REQUESTED
+PASSWORD_RESET_COMPLETED
+ACCOUNT_LOCKED
+ACCOUNT_DISABLED
+SESSION_REVOKED
+Never log:
+Passwords
+OTP values
+Authentication secrets
+Private tokens
+
+54. FILE ACTIVITY AUDIT
+Every important file operation must identify the actual user.
+Example:
+2026-09-24 21:14
+User:
+Rahul
+Account:
+guest-abc123
+Created by:
+Vijay
+Action:
+FILE_DOWNLOAD
+File:
+Family/Vacation/video.mp4
+Result:
+SUCCESS
+Another:
+User:
+Mother
+Action:
+FILE_DELETE
+File:
+Family/Photos/photo.jpg
+Result:
+SUCCESS
+
+55. TEMPORARY USER AUDIT HIERARCHY
+The system must be able to answer:
+Who created this temporary user?
+When was it created?
+Who changed permissions?
+What permissions were granted?
+Which folders were accessible?
+When does it expire?
+Was it revoked?
+What files did it access?
+What files did it download?
+Which NAS was accessed?
+Which authentication method was used?
+Hierarchy:
+Main Admin
+|
++– Permanent A
+|      +– Temporary A1
+|      +– Temporary A2
+|
++– Permanent B
++– Temporary B1
+
+56. USERS PAGE
+Create:
+Users
+Name
+Email/Phone
+Role
+Access Type
+Status
+Example:
+Alex
+Admin
+Permanent
+Active
+Sarah
+Family
+Permanent
+Active
+John
+Family
+Permanent
+Active
+Mike
+Guest
+Temporary
+Active
+Guest
+Guest
+Temporary
+Expired
+Actions:
+View
+Edit
+Permissions
+Reset Password
+Disable
+Revoke
+Audit
+
+57. USER DETAIL PAGE
+Permanent:
+User:
+Mother
+Username:
+mother@example.com
+Email:
+m***@example.com
+Phone:
++91 ******1234
+Type:
+Permanent
+Status:
+Active
+Created:
+24 Sep 2026
+Last Login:
+Today 8:21 PM
+Temporary users created:
+3
+Storage:
+450 GB / 1 TB
+
+58. TEMP USER DETAIL
+Temporary User
+Name:
+Rahul
+Username:
+guest-abc123
+Created by:
+Mother
+Created:
+24 Sep 2026
+Expires:
+30 Sep 2026
+Status:
+Active
+Permissions:
+✓ View
+✓ Download
+✗ Upload
+✗ Edit
+✗ Delete
+Folders:
+Family/Vacation
+Last activity:
+Today 9:12 PM
+
+59. SHARED LINKS PAGE
+Show:
+Shared Links
+Vacation 2026
+Created by Sarah
+Expires 7 Days
+Permissions View + Download
+Status Active
+Actions:
+Copy Link
+Edit
+Revoke
+Create Share:
+Select file/folder
+Expiration
+Permissions
+☑ View
+☑ Download
+☐ Upload
+☐ Edit
+☐ Delete
+Create Link
+
+60. AUDIT PAGE
+Create attractive activity timeline.
+Activity Logs
+Today
+Alex created temporary user Mike
+10:24 AM
+Mike downloaded Vacation.mp4
+09:12 AM
+John uploaded 12 photos
+08:45 AM
+Emma deleted Project.xlsx
+08:30 AM
+Mike logged in
+08:15 AM
+Filters:
+User
+Action
+Date
+File
+Device
+Success/Failure
+
+61. AUDIT DETAILS
+Activity Details
+User:
+Mike
+Account:
+guest-mike
+Created by:
+Sarah
+Action:
+FILE_DOWNLOAD
+File:
+Family/Vacation/Vacation.mp4
+Time:
+24 Sep 2026 09:12 AM
+Device:
+iPhone
+Result:
+SUCCESS
+Never display passwords or OTP values.
+
+62. STORAGE PAGE
+Storage
+Total:
+4 TB
+Used:
+2.4 TB
+Free:
+1.6 TB
+████████████████░░░░
+Device:
+USB HDD
+Filesystem:
+ext4
+UUID:
+••••••••••••
+Status:
+● Healthy
+Show:
+Capacity
+Used
+Free
+Photos
+Videos
+Documents
+Other
+Disk health
+Mount status
+NAS status
+
+63. DEVICE HEALTH
+NAS Status:
+● Healthy
+CPU:
+18%
+Memory:
+42%
+Temperature:
+48°C
+Storage:
+Healthy
+Network:
+Connected
+Services:
+API ● Running
+Database ● Running
+Indexer ● Running
+Media Worker ● Running
+Remote Access ● Connected
+Technical information can be hidden from ordinary family users.
+
+64. SETTINGS
+Sections:
+Account
+Security
+Users
+Storage
+Backup
+Notifications
+Remote Access
+Appearance
+Device
+Network
+Updates
+About
+Admin-only settings must be protected.
+
+65. NOTIFICATIONS
+Support:
+Backup completed
+Backup failed
+NAS offline
+NAS back online
+Storage disconnected
+Storage almost full
+Temporary access expiring
+Temporary access expired
+New user created
+Share created
+Security event
+Software update available
+
+66. EMPTY STATES
+Never show blank pages.
+Photos:
+No photos yet.
+Your backed-up photos will appear here.
+[Upload Photos]
+Files:
+This folder is empty.
+[Upload Files]
+[Create Folder]
+
+67. LOADING STATES
+Use:
+Skeletons
+Progress bars
+Spinners where appropriate
+Do not freeze UI.
+
+68. ERROR STATES
+Errors must be understandable.
+Bad:
+ERR_500_STORAGE_MOUNT
+Good:
+We couldn’t access your storage.
+Your NAS is online, but the HDD is currently unavailable.
+[Check Storage]
+Technical details can be shown to administrators.
+
+69. RESPONSIVE DESIGN
+Support:
+Mobile:
+320px+
+Tablet:
+768px+
+Laptop:
+1024px+
+Desktop:
+1440px+
+Large desktop:
+1920px+
+Do not merely scale desktop UI.
+Reflow content correctly.
+
+70. MOBILE NAVIGATION
+Desktop:
+Sidebar.
+Mobile:
+Bottom navigation.
+Home
+Files
+Photos
+Shared
+More
+Tables should become cards on mobile.
+Forms should become single-column.
+Toolbars should become compact.
+
+71. TOUCH TARGETS
+Use approximately 44px minimum touch target where practical.
+Buttons must be easy to tap.
+
+72. ACCESSIBILITY
+Implement:
+Keyboard navigation
+Visible focus
+Screen-reader labels
+Semantic HTML
+Proper contrast
+Accessible forms
+Error announcements
+Reduced motion where practical
+
+73. ANIMATIONS
+Use subtle animations for:
+Hover
+Button feedback
+Modal transitions
+Page transitions
+Upload progress
+Toasts
+Loading
+Do not over-animate.
+
+74. COMPONENT SYSTEM
+Create reusable components:
+AppShell
+Sidebar
+TopBar
+SearchBar
+StatCard
+FileCard
+FileTable
+PhotoGrid
+VideoCard
+UserTable
+UserCard
+PermissionPanel
+DatePicker
+DurationSelector
+StatusBadge
+StorageCard
+AuditTimeline
+ShareDialog
+UploadPanel
+ConfirmDialog
+Toast
+EmptyState
+ErrorState
+LoadingState
+Do not duplicate UI code unnecessarily.
+
+75. COMPONENT STATES
+Reusable components should support where applicable:
+Loading
+Disabled
+Error
+Empty
+Success
+Hover
+Focus
+Active
+Mobile
+Desktop
+
+76. DATA-DRIVEN UI
+Do not hardcode production values.
+Examples such as:
+12,834 photos
+4 TB storage
+5 users
+are mock examples only.
+Production UI must consume backend APIs.
+Possible APIs:
+GET /api/dashboard
+GET /api/files
+GET /api/photos
+GET /api/videos
+GET /api/users
+GET /api/audit
+GET /api/storage
+GET /api/device
+GET /api/backup
+Adapt endpoints to the actual backend architecture.
+
+77. REAL FUNCTIONALITY
+Do NOT create fake buttons.
+Do NOT use:
+button -> console.log()
+Do NOT show:
+Upload Complete
+unless the upload actually completed.
+Do NOT create fake users in production.
+Do NOT fake permissions.
+Do NOT fake audit logs.
+Do NOT fake NAS status.
+Use real backend APIs.
+If backend functionality is not yet implemented, create a clearly isolated mock/service layer so it can be replaced without rewriting the UI.
+
+78. BACKEND AUTHORIZATION
+Frontend is never the final security layer.
+Every sensitive API must validate:
+User
++
+Device
++
+File
++
+Permission
++
+Share
++
+Account status
++
+Expiration
+Example:
+POST /api/files/download
+must verify permission server-side even if Download button is hidden.
+
+79. REMOTE CONNECTIVITY
+Remote access should preferably use an outbound secure connection from the home NAS.
+Customer should not need to configure:
+Port forwarding
+DDNS
+Static IP
+VPN
+Router firewall
+The UI should abstract this complexity.
+Display:
+● NAS Online
+instead of:
+192.168.x.x:12345
+
+80. MULTIPLE NAS DEVICES
+Architecture should support future multiple devices per account.
+Example:
+My Devices
+Home NAS
+● Online
+Office NAS
+● Online
+Parents NAS
+○ Offline
+Each device must have a unique identity.
+Files remain associated with correct device.
+
+81. BACKUP BEHAVIOR
+Mobile backup:
+Phone
+|
+New photo/video
+|
+Backup queue
+|
+Internet
+|
+Secure remote connection
+|
+Home NAS
+|
+HDD/SSD
+If Internet disconnects:
+Queue file
+Retry later
+If upload is interrupted:
+Resume from appropriate checkpoint.
+Do not create corrupt final files.
+
+82. REMOTE ACCESS USER EXPERIENCE
+The application must feel almost identical whether the customer is:
+At home on Wi-Fi
+or
+Thousands of kilometers away.
+The customer should not need to understand networking.
+The UI should simply show:
+● NAS Online
+or:
+○ NAS Offline
+
+83. SECURITY CONFIRMATIONS
+Require confirmation for:
+Delete file
+Delete folder
+Delete user
+Disable user
+Revoke access
+Revoke share
+Format disk
+Reset important configuration
+Destructive actions must be clearly distinguished.
+
+84. FACTORY-PROVISIONED DEVICE
+The UI must not present Raspberry Pi installation as a customer responsibility.
+Company performs:
+OS installation
+MyNAS software installation
+Device provisioning
+Device identity
+Security configuration
+Service configuration
+Hardware testing
+Storage interface testing
+Network testing
+Factory diagnostics
+Customer experience:
+Connect device
++
+Connect HDD/SSD
++
+Power on
++
+Open MyNAS
++
+Setup account
++
+Start using private cloud
+
+85. STORAGE SETUP
+When new HDD/SSD is detected:
+New storage detected.
+4 TB HDD
+[Use This Storage]
+If existing data is detected:
+Existing files were found.
+What would you like to do?
+[Import Existing Files]
+[Use as New NAS Storage]
+[Cancel]
+NEVER automatically format a customer disk.
+Formatting must require explicit confirmation and clearly explain that data may be destroyed.
+
+86. STORAGE REPLACEMENT
+The architecture should eventually support replacing/upgrading HDD/SSD.
+Example:
+Old:
+2 TB
+New:
+8 TB
+The UI should provide a safe workflow.
+Do not assume that replacing a drive means automatically deleting the old data.
+
+87. PRODUCT PRINCIPLE
+The customer owns their data.
+The system should keep customer files primarily on their own HDD/SSD.
+Cloud infrastructure should primarily provide:
+Authentication
+Device registration
+Secure remote connectivity
+Notifications
+Metadata where required
+Connection coordination
+Do not unnecessarily upload/store all customer media in central cloud infrastructure.
+
+88. FINAL ACCEPTANCE CRITERIA
+The UI is NOT complete until all of the following are satisfied:
+[ ] Web UI follows the provided MyNAS reference design.
+[ ] Mobile UI follows the provided MyNAS reference design.
+[ ] Desktop sidebar works.
+[ ] Mobile bottom navigation works.
+[ ] Dashboard works.
+[ ] Files works.
+[ ] Grid/list views work.
+[ ] Search works.
+[ ] Upload works.
+[ ] Large file upload works.
+[ ] Upload progress works.
+[ ] Interrupted upload recovery works.
+[ ] Photos works.
+[ ] Video playback works.
+[ ] Document preview works where supported.
+[ ] Unknown files can still be stored/downloaded.
+[ ] File download works.
+[ ] File rename works.
+[ ] File move works.
+[ ] File copy works.
+[ ] File delete works.
+[ ] Favorites work.
+[ ] Sharing works.
+[ ] Temporary links work.
+[ ] Link expiration works.
+[ ] Permanent users work.
+[ ] Temporary users work.
+[ ] Family members can create temporary users when authorized.
+[ ] Temporary-user creator is recorded.
+[ ] Temporary permissions work.
+[ ] Folder-level permissions work.
+[ ] Permission expiration works.
+[ ] Temporary access can be revoked.
+[ ] Temporary access can be extended.
+[ ] Email OTP works.
+[ ] Phone OTP works where configured.
+[ ] Permanent password setup works.
+[ ] Permanent password reset works.
+[ ] Admin password reset works.
+[ ] Users cannot see other users’ passwords.
+[ ] Passwords are never logged.
+[ ] OTP values are never logged.
+[ ] Users have unique identities.
+[ ] User audit works.
+[ ] File activity audit works.
+[ ] Temporary-user creator audit works.
+[ ] Storage page works.
+[ ] Device health page works.
+[ ] NAS online/offline state works.
+[ ] HDD disconnected state works.
+[ ] Remote access works.
+[ ] Remote upload works.
+[ ] Remote download works.
+[ ] Remote video streaming works where supported.
+[ ] Mobile automatic backup works.
+[ ] Backup queue works.
+[ ] Backup retry works.
+[ ] Backup status works.
+[ ] Notifications work.
+[ ] Error states exist.
+[ ] Empty states exist.
+[ ] Loading states exist.
+[ ] Accessibility is implemented.
+[ ] Mobile responsiveness works.
+[ ] Tablet responsiveness works.
+[ ] Desktop responsiveness works.
+[ ] Backend authorization is enforced.
+[ ] Frontend cannot bypass permissions.
+[ ] Expired users cannot access files.
+[ ] Revoked users cannot access files.
+[ ] Offline NAS is correctly shown as offline.
+[ ] No critical action is implemented as a fake/static interaction.
+[ ] No customer needs to configure router port forwarding.
+[ ] No customer needs to install VPN software.
+[ ] Customer does not need to install the NAS operating system.
+[ ] Customer only needs to connect their HDD/SSD and configure their account.
+
+89. IMPLEMENTATION ORDER
+Implement in phases.
+PHASE 1:
+Design system
+Theme
+Colors
+Typography
+Icons
+App shell
+Routing
+Authentication
+PHASE 2:
+Dashboard
+Files
+Folders
+Upload
+Download
+Preview
+Photos
+Videos
+PHASE 3:
+Mobile application
+Mobile navigation
+Mobile dashboard
+Mobile files
+Mobile photos
+Mobile backup
+PHASE 4:
+Users
+Permanent users
+Temporary users
+Permissions
+Email OTP
+Phone OTP
+Password setup
+Password reset
+Credential delivery
+PHASE 5:
+Shared links
+Audit
+Storage
+Device health
+Settings
+Notifications
+PHASE 6:
+Remote connectivity
+Remote upload
+Remote download
+Remote streaming
+Offline states
+Recovery
+Performance
+Accessibility
+
+90. MOST IMPORTANT COPILOT RULE
+DO NOT simply generate screenshots or static pages.
+Build the actual application architecture required for the UI.
+For every page determine:
+Purpose.
+Required data.
+API.
+User actions.
+Permissions.
+Loading state.
+Empty state.
+Error state.
+Offline state.
+Mobile behavior.
+Desktop behavior.
+Security requirements.
+Use reusable components and shared design tokens.
+Use real state management.
+Use real form validation.
+Use real API integration.
+Use real permission checks.
+Use real loading/error/success states.
+Use proper responsive design.
+The final product must look like a commercial-grade private cloud/NAS application.
+The supplied MyNAS reference design is the visual source of truth.
+Do not replace it with a generic dashboard template.
+Do not simplify the requirements.
+Do not remove functionality because it is complex.
+If a backend API does not yet exist, create a clean service abstraction/mock implementation that can later be replaced by the real API.
+The final goal is:
+MyNAS — a beautiful, secure, remotely accessible personal/family cloud running on a company-provisioned Raspberry Pi NAS appliance, with customer-owned HDD/SSD storage, individual family accounts, temporary users, granular permissions, automatic mobile backup, file/media management and complete auditing.

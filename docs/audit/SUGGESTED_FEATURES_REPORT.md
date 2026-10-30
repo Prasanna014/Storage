@@ -1,0 +1,3 @@
+# Suggested Features Report
+
+The requirements-derived implementation tracker is [Suggested_Features/README.md](../../Suggested_Features/README.md). It includes required missing work plus product-value additions: SMART/disk health, RAID/multi-disk management, snapshots/version history, S3 compatibility, deduplication, compression, OCR, AI search, face recognition, mobile push notifications, monitoring dashboards, and audit analytics. These are recommendations, not changes to the source requirements.

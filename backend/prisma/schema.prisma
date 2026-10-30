@@ -1,0 +1,275 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  FAMILY_USER
+  TEMPORARY_USER
+}
+
+enum AccountStatus {
+  ACTIVE
+  DISABLED
+  EXPIRED
+}
+
+enum StorageState {
+  CONNECTED
+  DISCONNECTED
+  MOUNTING
+  MOUNT_FAILED
+  READ_ONLY
+  LOW_SPACE
+  FULL
+  UNKNOWN
+}
+
+enum FileState {
+  ACTIVE
+  TRASHED
+  QUARANTINED
+}
+
+enum SharePermission {
+  VIEW
+  DOWNLOAD
+}
+
+model User {
+  id           String        @id @default(uuid())
+  username     String        @unique
+  email        String?       @unique
+  displayName  String
+  passwordHash String
+  role         Role          @default(FAMILY_USER)
+  status       AccountStatus @default(ACTIVE)
+  expiresAt    DateTime?
+  passwordSetupRequired Boolean @default(false)
+  enabled      Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  sessions     Session[]
+  files        File[]        @relation("FileOwner")
+  favorites    Favorite[]
+  shares       Share[]       @relation("ShareCreator")
+  audits       AuditLog[]
+  quotas       StorageQuota[]
+  usage        UserUsage?
+  storageRoots UserStorage[]
+  folderPermissions FolderPermission[]
+  passwordResetTokens PasswordResetToken[]
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenId   String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model StorageDevice {
+  id             String       @id @default(uuid())
+  filesystemUuid String       @unique
+  name           String
+  mountPoint     String
+  filesystemType String
+  totalBytes     BigInt
+  usedBytes      BigInt       @default(0)
+  state          StorageState @default(UNKNOWN)
+  registeredAt   DateTime     @default(now())
+  lastSeenAt     DateTime     @default(now())
+  folders        Folder[]
+  files          File[]
+  quotas         StorageQuota[]
+  userStorage    UserStorage[]
+}
+
+model Folder {
+  id          String        @id @default(uuid())
+  storageId   String
+  parentId    String?
+  name        String
+  normalized  String
+  relativePath String       @unique
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  storage     StorageDevice @relation(fields: [storageId], references: [id], onDelete: Restrict)
+  parent      Folder?       @relation("FolderTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children    Folder[]      @relation("FolderTree")
+  files       File[]
+  sharedFolder SharedFolder?
+  permissions FolderPermission[]
+
+  @@unique([storageId, parentId, normalized])
+}
+
+model File {
+  id           String        @id @default(uuid())
+  storageId    String
+  parentId     String?
+  ownerId      String
+  name         String
+  normalized   String
+  relativePath String        @unique
+  extension    String?
+  mimeType     String?
+  size         BigInt
+  checksum     String?
+  state        FileState     @default(ACTIVE)
+  deletedAt    DateTime?
+  createdAt    DateTime      @default(now())
+  modifiedAt   DateTime      @updatedAt
+  storage      StorageDevice @relation(fields: [storageId], references: [id], onDelete: Restrict)
+  parent       Folder?       @relation(fields: [parentId], references: [id], onDelete: SetNull)
+  owner        User          @relation("FileOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  shares       Share[]
+  favorites    Favorite[]
+
+  @@unique([storageId, parentId, normalized, state])
+  @@index([ownerId, state, modifiedAt])
+}
+
+model Share {
+  id         String          @id @default(uuid())
+  fileId     String
+  creatorId  String
+  tokenHash  String          @unique
+  permission SharePermission @default(DOWNLOAD)
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime        @default(now())
+  file       File            @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  creator    User            @relation("ShareCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+}
+
+model Favorite {
+  userId    String
+  fileId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  file      File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@id([userId, fileId])
+}
+
+model UploadSession {
+  id           String   @id @default(uuid())
+  userId       String
+  storageId    String
+  relativePath String
+  expectedSize BigInt
+  receivedSize BigInt   @default(0)
+  checksum     String?
+  expiresAt    DateTime
+  completedAt  DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  actorId   String?
+  action    String
+  target    String
+  result    String
+  ipAddress String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+  actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+model StorageQuota {
+  id            String        @id @default(uuid())
+  userId        String
+  storageId     String
+  limitBytes    BigInt
+  allocatedById String
+  allocationMode String       @default("CUSTOM")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storage       StorageDevice @relation(fields: [storageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, storageId])
+  @@index([storageId, limitBytes])
+}
+
+model UserUsage {
+  userId        String   @id
+  usedBytes     BigInt   @default(0)
+  reservedBytes BigInt   @default(0)
+  recalculatedAt DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserStorage {
+  id           String        @id @default(uuid())
+  userId       String
+  storageId    String
+  relativeRoot String
+  createdAt    DateTime      @default(now())
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storage      StorageDevice @relation(fields: [storageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, storageId])
+  @@unique([storageId, relativeRoot])
+}
+
+model SharedFolder {
+  id          String   @id @default(uuid())
+  folderId    String   @unique
+  createdById String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime?
+  folder      Folder   @relation(fields: [folderId], references: [id], onDelete: Cascade)
+}
+
+model FolderPermission {
+  folderId        String
+  userId          String
+  canView         Boolean @default(true)
+  canDownload     Boolean @default(false)
+  canUpload       Boolean @default(false)
+  canRename       Boolean @default(false)
+  canMove         Boolean @default(false)
+  canCopy         Boolean @default(false)
+  canDelete       Boolean @default(false)
+  canShare        Boolean @default(false)
+  canCreateFolder Boolean @default(false)
+  canFavorite     Boolean @default(true)
+  canAccessTrash  Boolean @default(false)
+  expiresAt       DateTime?
+  folder          Folder  @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([folderId, userId])
+  @@index([userId, expiresAt])
+}
+
+model PasswordResetToken {
+  id          String   @id @default(uuid())
+  userId      String
+  tokenHash   String   @unique
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  attempts    Int      @default(0)
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
