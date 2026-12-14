@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Gated root helper for MyNAS safe shutdown, reboot, and safe external HDD unmount.
+# Installed to /usr/local/lib/mynas/mynas-power-helper (owned by root:root, mode 0750).
+
+ACTION="${1:-}"
+MOUNT_TARGET="${2:-}"
+
+case "${ACTION}" in
+  shutdown)
+    sync
+    /sbin/shutdown -h now "MyNAS administrator requested safe shutdown"
+    ;;
+  reboot)
+    sync
+    /sbin/shutdown -r now "MyNAS administrator requested safe reboot"
+    ;;
+  unmount)
+    if [[ -z "${MOUNT_TARGET}" || "${MOUNT_TARGET}" != /mnt/* ]]; then
+      echo "Refusing to unmount path outside /mnt/*" >&2
+      exit 1
+    fi
+    sync
+    /bin/umount "${MOUNT_TARGET}"
+    ;;
+  *)
+    echo "Unsupported action: ${ACTION}" >&2
+    exit 1
+    ;;
+esac

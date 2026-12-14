@@ -31,5 +31,37 @@ describe('NasService backups', () => {
         await expect(service.verifyBackupJob(admin, job.id, snapshot.lastSnapshotId))
             .resolves.toMatchObject({ verified: true, failures: [] });
     });
+    it('keeps private files inaccessible to administrators unless explicitly shared', async () => {
+        const member = { id: 'member-id', username: 'member', displayName: 'Member', role: auth_types_1.Role.FAMILY_USER };
+        const file = {
+            id: 'private-file-id', name: 'private.txt', type: 'document', size: 7, modifiedAt: new Date().toISOString(),
+            owner: member.displayName, ownerId: member.id, relativePath: `${member.id}/${'private-file-id'}`, shared: false,
+        };
+        const contentPath = (0, path_1.join)(dataRoot, 'files', member.id, file.id);
+        (0, fs_1.mkdirSync)((0, path_1.join)(dataRoot, 'files', member.id), { recursive: true });
+        (0, fs_1.writeFileSync)(contentPath, 'private');
+        (0, fs_1.writeFileSync)((0, path_1.join)(dataRoot, '.mynas-index.json'), `${JSON.stringify([file])}\n`);
+        expect(service.listFiles(member)).toEqual([expect.objectContaining({ id: file.id })]);
+        expect(service.listFiles(admin)).toEqual([]);
+        expect(() => service.download(admin, file.id)).toThrow('You do not have access to this file');
+        (0, fs_1.writeFileSync)((0, path_1.join)(dataRoot, '.nas-system', 'family-shares.json'), `${JSON.stringify([{
+                id: 'explicit-share-id', fileId: file.id, ownerId: member.id, recipientUserId: admin.id, permission: 'DOWNLOAD',
+                createdAt: new Date().toISOString(),
+            }])}\n`);
+        expect(service.listFiles(admin)).toEqual([expect.objectContaining({ id: file.id })]);
+        expect(service.download(admin, file.id).file.id).toBe(file.id);
+        const uploadId = '00000000-0000-4000-8000-000000000001';
+        (0, fs_1.writeFileSync)((0, path_1.join)(dataRoot, '.nas-system', 'uploads', 'sessions.json'), `${JSON.stringify([{
+                id: uploadId, ownerId: member.id, owner: member.displayName, name: 'pending.txt', expectedSize: 7, receivedSize: 0,
+                createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }])}\n`);
+        expect(() => service.uploadStatus(admin, uploadId)).toThrow('You do not have access to this upload');
+        expect(service.uploadStatus(member, uploadId)).toMatchObject({ id: uploadId, name: 'pending.txt' });
+        const ownerDownload = service.download(member, file.id);
+        const chunks = [];
+        for await (const chunk of ownerDownload.stream)
+            chunks.push(chunk);
+        expect(Buffer.concat(chunks).toString()).toBe('private');
+    });
 });
 //# sourceMappingURL=nas.service.spec.js.map

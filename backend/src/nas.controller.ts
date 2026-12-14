@@ -1,12 +1,12 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Patch, Post, Query, Req, Res, StreamableFile, UnauthorizedException, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { Request, Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { JwtService } from '@nestjs/jwt';
 import { Public, Roles } from './auth.decorators';
 import { AuthService } from './auth.service';
-import { Role } from './auth.types';
-import { AuthenticatedUser } from './auth.types';
+import { AuthenticatedUser, Role } from './auth.types';
 import { NasFile, NasService } from './nas.service';
 
 class NameDto {
@@ -22,6 +22,24 @@ class CreateFolderDto extends NameDto {
   parentId?: string;
 }
 
+class MoveFileDto {
+  @IsOptional()
+  @IsUUID('4')
+  targetParentId?: string | null;
+}
+
+class CopyFileDto {
+  @IsOptional()
+  @IsUUID('4')
+  targetParentId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(180)
+  name?: string;
+}
+
 class FolderPermissionDto {
   @IsUUID('4')
   recipientUserId!: string;
@@ -33,6 +51,14 @@ class FolderPermissionDto {
   @IsOptional()
   @IsBoolean()
   canUpload?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  canRename?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  canDelete?: boolean;
 
   @IsOptional()
   @IsISO8601()
@@ -94,12 +120,76 @@ class UpdateRemoteAccessDto {
   endpoint?: string;
 }
 
+class VerifyBackupItemDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  assetId?: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(240)
+  fileName!: string;
+
+  @IsString()
+  @MinLength(64)
+  @MaxLength(64)
+  sha256!: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  size?: number;
+}
+
+class VerifyBackupsDto {
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => VerifyBackupItemDto)
+  items!: VerifyBackupItemDto[];
+}
+
+class CheckExistingItemDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(240)
+  name!: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  size!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  sha256?: string;
+}
+
+class CheckExistingDto {
+  @IsOptional()
+  @IsUUID('4')
+  parentId?: string;
+
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => CheckExistingItemDto)
+  items!: CheckExistingItemDto[];
+}
+
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
 
 @Controller()
 @Roles(Role.ADMIN, Role.FAMILY_USER, Role.TEMPORARY_USER)
 export class NasController {
-  constructor(private readonly nasService: NasService, private readonly authService: AuthService) {}
+  constructor(
+    private readonly nasService: NasService,
+    private readonly authService: AuthService,
+    private readonly jwtService: JwtService,
+  ) {}
 
   @Get('health')
   @Public()
@@ -127,6 +217,28 @@ export class NasController {
   @Get('storage/health')
   storageHealth(@Req() request: AuthenticatedRequest) {
     return this.nasService.storageHealth(this.user(request));
+  }
+
+  @Get('storage/portability')
+  storagePortability(@Req() request: AuthenticatedRequest) {
+    return this.nasService.storagePortability(this.user(request));
+  }
+
+  @Post('storage/verify-integrity')
+  verifyDiskIntegrity(@Req() request: AuthenticatedRequest) {
+    return this.nasService.verifyDiskIntegrity(this.user(request));
+  }
+
+  @Post('storage/migrate-readable')
+  @Roles(Role.ADMIN)
+  migrateReadable(@Req() request: AuthenticatedRequest) {
+    return this.nasService.migrateToPortableReadablePaths(this.user(request));
+  }
+
+  @Post('storage/refresh-offline-catalog')
+  refreshOfflineCatalog(@Req() request: AuthenticatedRequest) {
+    this.nasService.refreshOfflinePortableCatalog();
+    return this.nasService.storagePortability(this.user(request));
   }
 
   @Get('recovery/manifest')
@@ -174,6 +286,31 @@ export class NasController {
   @Get('files')
   files(@Req() request: AuthenticatedRequest, @Query('q') query?: string, @Query('type') type?: NasFile['type']) {
     return this.nasService.listFiles(this.user(request), query, type);
+  }
+
+  @Post('files/check-existing')
+  checkExisting(@Req() request: AuthenticatedRequest, @Body() body: CheckExistingDto) {
+    return this.nasService.checkExistingFiles(this.user(request), body.items, body.parentId);
+  }
+
+  @Post('files/verify-backups')
+  verifyBackups(@Req() request: AuthenticatedRequest, @Body() body: VerifyBackupsDto) {
+    return this.nasService.verifyBackups(this.user(request), body.items);
+  }
+
+  @Get('files/backup-cleanup-suggestions')
+  backupCleanupSuggestions(@Req() request: AuthenticatedRequest) {
+    return this.nasService.backupCleanupSuggestions(this.user(request));
+  }
+
+  @Post('files/cleanup-duplicates')
+  cleanupDuplicates(@Req() request: AuthenticatedRequest) {
+    return this.nasService.cleanupDuplicates(this.user(request));
+  }
+
+  @Get('shares')
+  listUserShares(@Req() request: AuthenticatedRequest) {
+    return this.nasService.listUserShares(this.user(request));
   }
 
   @Get('family-shares/received')
@@ -229,6 +366,23 @@ export class NasController {
     return new StreamableFile(this.nasService.thumbnail(this.user(request), id), { type: 'image/jpeg' });
   }
 
+  @Post('files/:id/stream-ticket')
+  async createStreamTicket(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
+    const actor = this.user(request);
+    // Validate file readability before issuing a scoped stream ticket
+    this.nasService.previewFile(actor, id).stream.destroy();
+    const media = this.nasService.mediaStatus(actor, id);
+    const issued = await this.authService.issueStreamTicket(actor, id);
+    return {
+      ...issued,
+      transcodeReady: Boolean(media.transcodeReady),
+      streamUrl: `/api/files/${id}/stream?ticket=${encodeURIComponent(issued.ticket)}`,
+      stream720pUrl: `/api/files/${id}/stream?quality=720p&ticket=${encodeURIComponent(issued.ticket)}`,
+      streamOriginalUrl: `/api/files/${id}/stream?quality=original&ticket=${encodeURIComponent(issued.ticket)}`,
+      previewUrl: `/api/files/${id}/preview?ticket=${encodeURIComponent(issued.ticket)}`,
+    };
+  }
+
   @Post('folders')
   createFolder(@Req() request: AuthenticatedRequest, @Body() body: CreateFolderDto) {
     return this.nasService.createFolder(this.user(request), body.name, body.parentId);
@@ -244,9 +398,23 @@ export class NasController {
     return this.nasService.listFolderChildren(this.user(request), id);
   }
 
+  @Get('folders/:id/permissions')
+  listFolderPermissions(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
+    return this.nasService.listFolderPermissions(this.user(request), id);
+  }
+
   @Post('folders/:id/permissions')
   grantFolderPermission(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: FolderPermissionDto) {
-    return this.nasService.grantFolderPermission(this.user(request), id, body.recipientUserId, body.canDownload ?? false, body.canUpload ?? false, body.expiresAt);
+    return this.nasService.grantFolderPermission(
+      this.user(request),
+      id,
+      body.recipientUserId,
+      body.canDownload ?? false,
+      body.canUpload ?? false,
+      body.expiresAt,
+      body.canRename ?? false,
+      body.canDelete ?? false,
+    );
   }
 
   @Delete('folders/:id/permissions/:userId')
@@ -257,6 +425,16 @@ export class NasController {
   @Patch('files/:id')
   renameFile(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: NameDto) {
     return this.nasService.renameFile(this.user(request), id, body.name);
+  }
+
+  @Post('files/:id/move')
+  moveFile(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: MoveFileDto) {
+    return this.nasService.moveFile(this.user(request), id, body.targetParentId);
+  }
+
+  @Post('files/:id/copy')
+  copyFile(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: CopyFileDto) {
+    return this.nasService.copyFile(this.user(request), id, body.targetParentId, body.name);
   }
 
   @Get('files/:id/versions')
@@ -315,14 +493,35 @@ export class NasController {
     return new StreamableFile(stream, { type: 'application/octet-stream', disposition: `attachment; filename="${file.name.replace(/"/g, '')}"` });
   }
 
+  @Get('files/:id/preview')
+  @Public()
+  async previewFile(@Req() request: AuthenticatedRequest, @Res() response: Response, @Param('id') id: string, @Query('ticket') ticket?: string) {
+    const actor = await this.resolveMediaUser(request, id, ticket);
+    const { file, mimeType, stream } = this.nasService.previewFile(actor, id);
+    response.setHeader('Content-Type', mimeType);
+    response.setHeader('Content-Disposition', `inline; filename="${file.name.replace(/"/g, '')}"`);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    stream.pipe(response);
+  }
+
   @Get('files/:id/stream')
-  mediaStream(@Req() request: AuthenticatedRequest, @Res() response: Response, @Param('id') id: string) {
-    const media = this.nasService.mediaStream(this.user(request), id, request.headers.range);
+  @Public()
+  async mediaStream(
+    @Req() request: AuthenticatedRequest,
+    @Res() response: Response,
+    @Param('id') id: string,
+    @Query('ticket') ticket?: string,
+    @Query('quality') quality?: 'auto' | '720p' | 'original',
+  ) {
+    const actor = await this.resolveMediaUser(request, id, ticket);
+    const selectedQuality = quality === 'original' || quality === '720p' ? quality : 'auto';
+    const media = this.nasService.mediaStream(actor, id, request.headers.range, selectedQuality);
     response.status(media.partial ? 206 : 200);
     response.setHeader('Accept-Ranges', 'bytes');
     response.setHeader('Content-Length', media.end - media.start + 1);
+    response.setHeader('X-MyNAS-Stream-Quality', media.activeQuality);
     if (media.partial) response.setHeader('Content-Range', `bytes ${media.start}-${media.end}/${media.total}`);
-    response.setHeader('Content-Type', media.file.type === 'audio' ? 'audio/mpeg' : 'video/mp4');
+    response.setHeader('Content-Type', media.mimeType);
     media.stream.pipe(response);
   }
 
@@ -345,6 +544,11 @@ export class NasController {
   @HttpCode(204)
   permanentlyDeleteTrash(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
     this.nasService.permanentlyDeleteTrash(this.user(request), id);
+  }
+
+  @Delete('trash')
+  emptyTrash(@Req() request: AuthenticatedRequest) {
+    return this.nasService.emptyTrash(this.user(request));
   }
 
   @Get('favorites')
@@ -381,6 +585,22 @@ export class NasController {
   audit() {
     return [...this.nasService.auditEvents(), ...this.authService.auditEvents()]
       .sort((left, right) => String(right.at).localeCompare(String(left.at)));
+  }
+
+  private async resolveMediaUser(request: AuthenticatedRequest, fileId: string, ticket?: string) {
+    if (ticket) {
+      return this.authService.verifyStreamTicket(ticket, fileId);
+    }
+    const authorization = request.headers.authorization;
+    if (authorization?.startsWith('Bearer ')) {
+      try {
+        const payload = await this.jwtService.verifyAsync<{ sub: string; jti: string; exp: number; sv?: number }>(authorization.slice(7));
+        return await this.authService.authenticate(payload);
+      } catch {
+        throw new UnauthorizedException('Invalid or expired access token');
+      }
+    }
+    throw new UnauthorizedException('Authentication or stream ticket is required');
   }
 
   private user(request: AuthenticatedRequest) {

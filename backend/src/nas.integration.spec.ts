@@ -1,7 +1,7 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { mkdtempSync, readdirSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as request from 'supertest';
@@ -9,19 +9,24 @@ import { AppModule } from './app.module';
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'mynas-integration-data-'));
 const backupRoot = mkdtempSync(join(tmpdir(), 'mynas-integration-backup-'));
+const piMirrorRoot = mkdtempSync(join(tmpdir(), 'mynas-integration-pi-mirror-'));
 
 process.env.JWT_SECRET = 'integration-test-secret-with-at-least-32-characters';
 process.env.MYNAS_DATA_ROOT = dataRoot;
 process.env.MYNAS_BACKUP_ROOT = backupRoot;
+process.env.MYNAS_LOCAL_METADATA_BACKUP_ROOT = piMirrorRoot;
 process.env.MYNAS_INITIAL_ADMIN_USERNAME = 'integration-admin';
 process.env.MYNAS_INITIAL_ADMIN_PASSWORD = 'IntegrationAdminPassword!';
+process.env.MYNAS_OTP_DEV_MODE = 'true';
 delete process.env.MYNAS_SCAN_COMMAND;
 
 describe('MyNAS API integration', () => {
   let app: NestExpressApplication;
   let adminToken: string;
   let memberToken: string;
+  let memberId: string;
   let uploadedFileId: string;
+  let secondFileId: string;
 
   const authorization = (token: string) => ({ Authorization: `Bearer ${token}` });
 
@@ -37,6 +42,7 @@ describe('MyNAS API integration', () => {
     await app?.close();
     rmSync(dataRoot, { recursive: true, force: true });
     rmSync(backupRoot, { recursive: true, force: true });
+    rmSync(piMirrorRoot, { recursive: true, force: true });
   });
 
   it('keeps health public and rejects anonymous protected access', async () => {
@@ -48,7 +54,7 @@ describe('MyNAS API integration', () => {
     await request(app.getHttpServer()).get('/api/files').expect(401);
   });
 
-  it('authenticates the bootstrap admin and never returns sensitive user fields', async () => {
+  it('authenticates the bootstrap admin, enforces first-login password setup, and never returns sensitive user fields', async () => {
     const login = await request(app.getHttpServer())
       .post('/api/auth/login')
       .send({ username: 'integration-admin', password: 'IntegrationAdminPassword!' })
@@ -62,21 +68,105 @@ describe('MyNAS API integration', () => {
     const created = await request(app.getHttpServer())
       .post('/api/users')
       .set(authorization(adminToken))
-      .send({ username: 'integration-member', password: 'IntegrationMemberPassword!', role: 'FAMILY_USER' })
+      .send({
+        username: 'integration-member',
+        email: 'member@example.com',
+        phone: '+919876543210',
+        password: 'IntegrationMemberPassword!',
+        role: 'FAMILY_USER',
+      })
       .expect(201);
 
+    memberId = created.body.id;
     expect(JSON.stringify(created.body)).not.toContain('passwordHash');
     expect(JSON.stringify(created.body)).not.toContain('sessionVersion');
+    expect(created.body.maskedEmail).toBe('m***@example.com');
 
     const users = await request(app.getHttpServer()).get('/api/users').set(authorization(adminToken)).expect(200);
     expect(JSON.stringify(users.body)).not.toContain('passwordHash');
     expect(JSON.stringify(users.body)).not.toContain('sessionVersion');
 
-    const memberLogin = await request(app.getHttpServer())
+    const firstLogin = await request(app.getHttpServer())
       .post('/api/auth/login')
       .send({ username: 'integration-member', password: 'IntegrationMemberPassword!' })
       .expect(200);
-    memberToken = memberLogin.body.accessToken;
+
+    // Must be blocked from accessing files until completing first-login password setup
+    await request(app.getHttpServer()).get('/api/files').set(authorization(firstLogin.body.accessToken)).expect(403);
+
+    await request(app.getHttpServer())
+      .post('/api/auth/password/setup')
+      .set(authorization(firstLogin.body.accessToken))
+      .send({ password: 'MemberActivatedPassword!1' })
+      .expect(204);
+
+    const activeLogin = await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ username: 'integration-member', password: 'MemberActivatedPassword!1' })
+      .expect(200);
+    memberToken = activeLogin.body.accessToken;
+  });
+
+  it('supports single-use OTP login and OTP password reset', async () => {
+    const otpReq = await request(app.getHttpServer())
+      .post('/api/auth/otp/request')
+      .send({ identifier: 'member@example.com', purpose: 'LOGIN' })
+      .expect(200);
+
+    expect(otpReq.body.maskedDestination).toBe('m***@example.com');
+    expect(otpReq.body.devCode).toMatch(/^\d{6}$/);
+
+    const otpLogin = await request(app.getHttpServer())
+      .post('/api/auth/otp/verify')
+      .send({ challengeId: otpReq.body.challengeId, code: otpReq.body.devCode })
+      .expect(200);
+    expect(otpLogin.body.accessToken).toBeTruthy();
+
+    // Replay must fail (single-use)
+    await request(app.getHttpServer())
+      .post('/api/auth/otp/verify')
+      .send({ challengeId: otpReq.body.challengeId, code: otpReq.body.devCode })
+      .expect(401);
+  });
+
+  it('allows permanent family members to create, extend, and revoke delegated temporary users', async () => {
+    const expiresAt = new Date(Date.now() + 86400_000).toISOString();
+    const guest = await request(app.getHttpServer())
+      .post('/api/users/temporary')
+      .set(authorization(memberToken))
+      .send({
+        username: 'guest-rahul',
+        displayName: 'Rahul Guest',
+        password: 'GuestTemporaryPassword!1',
+        expiresAt,
+      })
+      .expect(201);
+
+    expect(guest.body.role).toBe('TEMPORARY_USER');
+    expect(guest.body.createdByUserId).toBe(memberId);
+
+    const managed = await request(app.getHttpServer())
+      .get('/api/users/managed')
+      .set(authorization(memberToken))
+      .expect(200);
+    expect(managed.body.map((u: { username: string }) => u.username)).toEqual(['guest-rahul']);
+
+    const extendedExpiry = new Date(Date.now() + 5 * 86400_000).toISOString();
+    await request(app.getHttpServer())
+      .post(`/api/users/${guest.body.id}/extend`)
+      .set(authorization(memberToken))
+      .send({ expiresAt: extendedExpiry })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/users/${guest.body.id}/revoke`)
+      .set(authorization(memberToken))
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/auth/login')
+      .send({ username: 'guest-rahul', password: 'GuestTemporaryPassword!1' })
+      .expect(403);
   });
 
   it('changes a password only with the current password and revokes existing sessions', async () => {
@@ -105,7 +195,7 @@ describe('MyNAS API integration', () => {
     adminToken = updatedLogin.body.accessToken;
   });
 
-  it('uploads, lists, downloads, and isolates private files from other users including admins', async () => {
+  it('uploads, lists, moves, copies, previews via stream ticket, downloads, and isolates private files', async () => {
     const upload = await request(app.getHttpServer())
       .post('/api/files/upload')
       .set(authorization(memberToken))
@@ -123,7 +213,33 @@ describe('MyNAS API integration', () => {
       .get(`/api/files/${uploadedFileId}/download`)
       .set(authorization(memberToken))
       .expect(200);
-    expect(download.text).toBe('member-owned content');
+    expect(download.text || download.body.toString('utf8')).toBe('member-owned content');
+
+    const ticketRes = await request(app.getHttpServer())
+      .post(`/api/files/${uploadedFileId}/stream-ticket`)
+      .set(authorization(memberToken))
+      .expect(201);
+    const previewRes = await request(app.getHttpServer()).get(ticketRes.body.previewUrl).expect(200);
+    expect(previewRes.text).toBe('member-owned content');
+
+    const folder = await request(app.getHttpServer())
+      .post('/api/folders')
+      .set(authorization(memberToken))
+      .send({ name: 'DocsFolder' })
+      .expect(201);
+
+    const copied = await request(app.getHttpServer())
+      .post(`/api/files/${uploadedFileId}/copy`)
+      .set(authorization(memberToken))
+      .send({ targetParentId: folder.body.id, name: 'copied-file.txt' })
+      .expect(201);
+    secondFileId = copied.body.id;
+
+    await request(app.getHttpServer())
+      .post(`/api/files/${secondFileId}/move`)
+      .set(authorization(memberToken))
+      .send({ targetParentId: null })
+      .expect(201);
 
     await request(app.getHttpServer())
       .get(`/api/files/${uploadedFileId}/download`)
@@ -165,17 +281,23 @@ describe('MyNAS API integration', () => {
     expect(finalized.body).toMatchObject({ name: 'resumable.txt', size: content.length });
   });
 
-  it('creates, serves, and revokes a public download share', async () => {
+  it('creates, lists, serves, and revokes a public download share', async () => {
     const share = await request(app.getHttpServer())
       .post(`/api/files/${uploadedFileId}/shares`)
       .set(authorization(memberToken))
       .send({ permission: 'DOWNLOAD' })
       .expect(201);
 
+    const listed = await request(app.getHttpServer())
+      .get('/api/shares')
+      .set(authorization(memberToken))
+      .expect(200);
+    expect(listed.body.some((s: { id: string; active: boolean }) => s.id === share.body.id && s.active)).toBe(true);
+
     await request(app.getHttpServer())
       .get(`/api/public/shares/${share.body.token}/download`)
       .expect(200)
-      .expect(({ text }) => expect(text).toBe('member-owned content'));
+      .expect((res) => expect(res.text || res.body.toString('utf8')).toBe('member-owned content'));
 
     await request(app.getHttpServer())
       .delete(`/api/files/${uploadedFileId}/shares/${share.body.id}`)
@@ -196,8 +318,23 @@ describe('MyNAS API integration', () => {
     await request(app.getHttpServer()).get('/api/trash').set(authorization(memberToken)).expect(200).expect(({ body }) => expect(body).toEqual([]));
   });
 
-  it('backs up customer content and metadata and protects device status', async () => {
+  it('keeps dual-resident metadata synced, backs up customer data, and rebuilds cleanly from HDD mirror', async () => {
     await request(app.getHttpServer()).get('/api/device').set(authorization(memberToken)).expect(403);
+
+    const syncRes = await request(app.getHttpServer()).post('/api/recovery/sync').set(authorization(adminToken)).expect(201);
+    expect(syncRes.body.status.dualResidentProtected).toBe(true);
+    expect(syncRes.body.status.inSync).toBe(true);
+
+    const verifyRes = await request(app.getHttpServer()).post('/api/recovery/verify').set(authorization(adminToken)).expect(201);
+    expect(verifyRes.body.healthy).toBe(true);
+
+    const rebuildRes = await request(app.getHttpServer())
+      .post('/api/recovery/rebuild')
+      .set(authorization(adminToken))
+      .send({ source: 'hdd' })
+      .expect(201);
+    expect(rebuildRes.body.sourceUsed).toBe('hdd');
+    expect(rebuildRes.body.restoredUsers).toBeGreaterThanOrEqual(2);
 
     const job = await request(app.getHttpServer())
       .post('/api/backups/jobs')
@@ -212,11 +349,136 @@ describe('MyNAS API integration', () => {
     const snapshotEntries = readdirSync(join(backupRoot, job.body.id, run.body.lastSnapshotId));
     expect(snapshotEntries).toContain('backup-manifest.json');
     expect(snapshotEntries).toContain('customer-data');
-    expect(readdirSync(join(backupRoot, job.body.id, run.body.lastSnapshotId, 'customer-data', 'files', 'integration-member'))).toContain(uploadedFileId);
+    expect(readdirSync(join(backupRoot, job.body.id, run.body.lastSnapshotId, 'customer-data', 'files', 'integration-member'))).toContain('copied-file.txt');
     const verification = await request(app.getHttpServer())
       .post(`/api/backups/jobs/${job.body.id}/verify/${run.body.lastSnapshotId}`)
       .set(authorization(adminToken))
       .expect(201);
     expect(verification.body.verified).toBe(true);
+  });
+
+  it('verifies SHA-256 backups, computes dashboard cleanup suggestions, exposes QR onboarding & hardware health', async () => {
+    const first = await request(app.getHttpServer())
+      .post('/api/files/upload')
+      .set(authorization(memberToken))
+      .attach('file', Buffer.from('duplicate-photo-bytes'), { filename: 'trip-1.jpg', contentType: 'image/jpeg' })
+      .expect(201);
+    expect(first.body.sha256).toHaveLength(64);
+    expect(first.body.relativePath).toBe('integration-member/trip-1.jpg');
+
+    await request(app.getHttpServer())
+      .post('/api/files/upload')
+      .set(authorization(memberToken))
+      .attach('file', Buffer.from('duplicate-photo-bytes'), { filename: 'trip-1-copy.jpg', contentType: 'image/jpeg' })
+      .expect(201);
+
+    const verifyRes = await request(app.getHttpServer())
+      .post('/api/files/verify-backups')
+      .set(authorization(memberToken))
+      .send({ items: [{ assetId: 'asset-1', fileName: 'trip-1.jpg', sha256: first.body.sha256, size: 21 }] })
+      .expect(201);
+    expect(verifyRes.body.verified).toHaveLength(1);
+    expect(verifyRes.body.totalReclaimableBytes).toBe(21);
+
+    const suggestions = await request(app.getHttpServer())
+      .get('/api/files/backup-cleanup-suggestions')
+      .set(authorization(memberToken))
+      .expect(200);
+    expect(suggestions.body.duplicateFileCount).toBe(1);
+    expect(suggestions.body.duplicateReclaimableBytes).toBe(21);
+
+    const cleaned = await request(app.getHttpServer())
+      .post('/api/files/cleanup-duplicates')
+      .set(authorization(memberToken))
+      .expect(201);
+    expect(cleaned.body.movedToTrashCount).toBe(1);
+
+    const qrInfo = await request(app.getHttpServer())
+      .get('/api/onboarding/qr-info')
+      .set(authorization(adminToken))
+      .expect(200);
+    expect(qrInfo.body.product).toBe('MyNAS');
+    expect(qrInfo.body.deepLink).toContain('mynas://connect?');
+
+    const hw = await request(app.getHttpServer())
+      .get('/api/hardware/health')
+      .set(authorization(adminToken))
+      .expect(200);
+    expect(hw.body.cpuCores).toBeGreaterThan(0);
+
+    const safeShut = await request(app.getHttpServer())
+      .post('/api/hardware/safe-shutdown')
+      .set(authorization(adminToken))
+      .expect(201);
+    expect(safeShut.body.metadataSynced).toBe(true);
+
+    // Direct PC/Mac Portability & Anti-Corruption checks
+    const reserved = await request(app.getHttpServer())
+      .post('/api/files/upload')
+      .set(authorization(memberToken))
+      .attach('file', Buffer.from('safe-windows-name'), { filename: 'CON.txt', contentType: 'text/plain' })
+      .expect(201);
+    expect(reserved.body.name).toBe('_CON.txt');
+
+    const portability = await request(app.getHttpServer())
+      .get('/api/storage/portability')
+      .set(authorization(adminToken))
+      .expect(200);
+    expect(portability.body.durableFsyncEnabled).toBe(true);
+    expect(portability.body.offlineArtifacts.readmeReady).toBe(true);
+    expect(portability.body.offlineArtifacts.offlineCatalogReady).toBe(true);
+    expect(readFileSync(join(dataRoot, 'OPEN_MY_FILES_OFFLINE.html'), 'utf8')).toContain('files/integration-member/trip-1.jpg');
+
+    const cleanCheck = await request(app.getHttpServer())
+      .post('/api/storage/verify-integrity')
+      .set(authorization(adminToken))
+      .expect(201);
+    expect(cleanCheck.body.healthy).toBe(true);
+    expect(cleanCheck.body.corrupted).toHaveLength(0);
+
+    // Simulate single-byte disk corruption and confirm anti-corruption verifier catches it immediately
+    writeFileSync(join(dataRoot, 'files', 'integration-member', '_CON.txt'), 'CORRUPTED-BYTES!');
+    const corruptCheck = await request(app.getHttpServer())
+      .post('/api/storage/verify-integrity')
+      .set(authorization(adminToken))
+      .expect(201);
+    expect(corruptCheck.body.healthy).toBe(false);
+    expect(corruptCheck.body.corrupted).toHaveLength(1);
+    expect(corruptCheck.body.corrupted[0].name).toBe('_CON.txt');
+
+    // Server-persisted Backup Progress State + pre-flight duplicate-skip check
+    const existingCheck = await request(app.getHttpServer())
+      .post('/api/files/check-existing')
+      .set(authorization(memberToken))
+      .send({ items: [{ name: 'trip-1.jpg', size: 21 }, { name: 'brand-new.jpg', size: 500 }] })
+      .expect(201);
+    expect(existingCheck.body.existingCount).toBe(1);
+
+    const run = await request(app.getHttpServer())
+      .post('/api/backup-progress/runs')
+      .set(authorization(memberToken))
+      .send({ deviceName: 'iPhone 15', targetFolder: 'iPhone Backup', totalFiles: 10, totalBytes: 50000 })
+      .expect(201);
+    expect(run.body.status).toBe('in_progress');
+
+    const active = await request(app.getHttpServer())
+      .get('/api/backup-progress/active')
+      .set(authorization(memberToken))
+      .expect(200);
+    expect(active.body.activeRun.id).toBe(run.body.id);
+
+    const updated = await request(app.getHttpServer())
+      .patch(`/api/backup-progress/runs/${run.body.id}`)
+      .set(authorization(memberToken))
+      .send({ status: 'completed', completedFiles: 9, skippedDuplicates: 1, failedFiles: 0, uploadedBytes: 50000, speedBytesPerSec: 12500, etaSeconds: 0 })
+      .expect(200);
+    expect(updated.body.status).toBe('completed');
+    expect(updated.body.finishedAt).toBeTruthy();
+
+    const runs = await request(app.getHttpServer())
+      .get('/api/backup-progress/runs')
+      .set(authorization(memberToken))
+      .expect(200);
+    expect(runs.body.some((r: { id: string }) => r.id === run.body.id)).toBe(true);
   });
 });

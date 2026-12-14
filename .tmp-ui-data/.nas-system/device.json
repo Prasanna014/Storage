@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "deviceId": "6db8f629bf10b5fbeea4a452836be18d",
+  "createdAt": "2026-12-14T09:08:06.291Z",
+  "updatedAt": "2026-12-14T09:08:06.291Z",
+  "enrollment": {
+    "requestId": "myvMyoBhyjzvy9E52bEzLWVlk9mDklhmg3_Bg6u2Av0",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEA6KHAdfbYLL6lfBMpiF5p/hFefRpLYmRbBx5/zbEwIyM=\n-----END PUBLIC KEY-----\n",
+    "createdAt": "2026-12-14T09:08:06.291Z"
+  },
+  "remoteAccess": {
+    "enabled": false
+  }
+}

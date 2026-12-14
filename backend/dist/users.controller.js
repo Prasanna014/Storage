@@ -14,18 +14,43 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.UsersController = void 0;
 const common_1 = require("@nestjs/common");
+const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
 const auth_decorators_1 = require("./auth.decorators");
 const auth_service_1 = require("./auth.service");
 const auth_types_1 = require("./auth.types");
 const family_storage_service_1 = require("./family-storage.service");
+class UserPermissionsDto {
+    canCreateTempUsers;
+    canManageOwnTempUsers;
+    canCreateShares;
+}
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], UserPermissionsDto.prototype, "canCreateTempUsers", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], UserPermissionsDto.prototype, "canManageOwnTempUsers", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], UserPermissionsDto.prototype, "canCreateShares", void 0);
 class CreateUserDto {
     username;
     displayName;
+    email;
+    phone;
     password;
     role;
     expiresAt;
     enabled;
+    passwordSetupRequired;
+    permissions;
 }
 __decorate([
     (0, class_validator_1.IsString)(),
@@ -39,6 +64,18 @@ __decorate([
     (0, class_validator_1.MaxLength)(100),
     __metadata("design:type", String)
 ], CreateUserDto.prototype, "displayName", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(160),
+    __metadata("design:type", String)
+], CreateUserDto.prototype, "email", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(32),
+    __metadata("design:type", String)
+], CreateUserDto.prototype, "phone", void 0);
 __decorate([
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.MinLength)(12),
@@ -59,13 +96,69 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CreateUserDto.prototype, "enabled", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], CreateUserDto.prototype, "passwordSetupRequired", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => UserPermissionsDto),
+    __metadata("design:type", UserPermissionsDto)
+], CreateUserDto.prototype, "permissions", void 0);
+class CreateDelegatedTempUserDto {
+    username;
+    displayName;
+    email;
+    phone;
+    password;
+    expiresAt;
+}
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$/),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "username", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MinLength)(1),
+    (0, class_validator_1.MaxLength)(100),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "displayName", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(160),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "email", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(32),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "phone", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MinLength)(12),
+    (0, class_validator_1.MaxLength)(512),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "password", void 0);
+__decorate([
+    (0, class_validator_1.IsISO8601)(),
+    __metadata("design:type", String)
+], CreateDelegatedTempUserDto.prototype, "expiresAt", void 0);
 class UpdateUserDto {
     username;
     displayName;
+    email;
+    phone;
     password;
     role;
     expiresAt;
     enabled;
+    permissions;
 }
 __decorate([
     (0, class_validator_1.IsOptional)(),
@@ -80,6 +173,18 @@ __decorate([
     (0, class_validator_1.MaxLength)(100),
     __metadata("design:type", String)
 ], UpdateUserDto.prototype, "displayName", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(160),
+    __metadata("design:type", String)
+], UpdateUserDto.prototype, "email", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(32),
+    __metadata("design:type", String)
+], UpdateUserDto.prototype, "phone", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsString)(),
@@ -102,6 +207,12 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], UpdateUserDto.prototype, "enabled", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.ValidateNested)(),
+    (0, class_transformer_1.Type)(() => UserPermissionsDto),
+    __metadata("design:type", UserPermissionsDto)
+], UpdateUserDto.prototype, "permissions", void 0);
 class ResetPasswordDto {
     temporaryPassword;
 }
@@ -111,6 +222,13 @@ __decorate([
     (0, class_validator_1.MaxLength)(512),
     __metadata("design:type", String)
 ], ResetPasswordDto.prototype, "temporaryPassword", void 0);
+class ExtendTempUserDto {
+    expiresAt;
+}
+__decorate([
+    (0, class_validator_1.IsISO8601)(),
+    __metadata("design:type", String)
+], ExtendTempUserDto.prototype, "expiresAt", void 0);
 let UsersController = class UsersController {
     authService;
     familyStorage;
@@ -119,11 +237,28 @@ let UsersController = class UsersController {
         this.familyStorage = familyStorage;
     }
     list() { return this.authService.listUsers(); }
+    listManaged(request) {
+        return this.authService.listManagedUsers(this.user(request));
+    }
     create(body, request) {
-        return this.authService.createUser(body, this.user(request).id, request.ip ?? 'unknown').then((user) => {
+        const actor = this.user(request);
+        return this.authService.createUser(body, actor.id, request.ip ?? 'unknown', actor.username).then((user) => {
             this.familyStorage.provisionUser(user);
             return user;
         });
+    }
+    createTemporary(body, request) {
+        const actor = this.user(request);
+        return this.authService.createDelegatedTempUser(actor, body, request.ip ?? 'unknown').then((user) => {
+            this.familyStorage.provisionUser(user);
+            return user;
+        });
+    }
+    extendTemporary(id, body, request) {
+        return this.authService.extendTemporaryUser(this.user(request), id, body.expiresAt, request.ip ?? 'unknown');
+    }
+    revokeTemporary(id, request) {
+        return this.authService.revokeTemporaryUser(this.user(request), id, request.ip ?? 'unknown');
     }
     update(id, body, request) {
         return this.authService.updateUser(id, body, this.user(request).id, request.ip ?? 'unknown');
@@ -149,12 +284,22 @@ let UsersController = class UsersController {
 exports.UsersController = UsersController;
 __decorate([
     (0, common_1.Get)(),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], UsersController.prototype, "list", null);
 __decorate([
+    (0, common_1.Get)('managed'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], UsersController.prototype, "listManaged", null);
+__decorate([
     (0, common_1.Post)(),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
@@ -162,7 +307,36 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], UsersController.prototype, "create", null);
 __decorate([
+    (0, common_1.Post)('temporary'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [CreateDelegatedTempUserDto, Object]),
+    __metadata("design:returntype", void 0)
+], UsersController.prototype, "createTemporary", null);
+__decorate([
+    (0, common_1.Post)(':id/extend'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, ExtendTempUserDto, Object]),
+    __metadata("design:returntype", void 0)
+], UsersController.prototype, "extendTemporary", null);
+__decorate([
+    (0, common_1.Post)(':id/revoke'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", void 0)
+], UsersController.prototype, "revokeTemporary", null);
+__decorate([
     (0, common_1.Patch)(':id'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
     __param(2, (0, common_1.Req)()),
@@ -172,6 +346,7 @@ __decorate([
 ], UsersController.prototype, "update", null);
 __decorate([
     (0, common_1.Post)(':id/disable'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
@@ -180,6 +355,7 @@ __decorate([
 ], UsersController.prototype, "disable", null);
 __decorate([
     (0, common_1.Post)(':id/enable'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
@@ -188,6 +364,7 @@ __decorate([
 ], UsersController.prototype, "enable", null);
 __decorate([
     (0, common_1.Post)(':id/reset-password'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
     __param(2, (0, common_1.Req)()),
@@ -197,6 +374,7 @@ __decorate([
 ], UsersController.prototype, "resetPassword", null);
 __decorate([
     (0, common_1.Delete)(':id'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     (0, common_1.HttpCode)(204),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Req)()),
@@ -206,7 +384,6 @@ __decorate([
 ], UsersController.prototype, "remove", null);
 exports.UsersController = UsersController = __decorate([
     (0, common_1.Controller)('users'),
-    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __metadata("design:paramtypes", [auth_service_1.AuthService, family_storage_service_1.FamilyStorageService])
 ], UsersController);
 //# sourceMappingURL=users.controller.js.map

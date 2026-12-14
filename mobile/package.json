@@ -1,0 +1,35 @@
+{
+  "name": "mynas-mobile",
+  "version": "1.0.0",
+  "description": "MyNAS Private Cloud companion app for Android and iOS",
+  "main": "node_modules/expo/AppEntry.js",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "1.23.1",
+    "expo": "~52.0.0",
+    "expo-background-fetch": "~13.0.0",
+    "expo-camera": "~16.0.0",
+    "expo-crypto": "~14.0.0",
+    "expo-document-picker": "~12.0.0",
+    "expo-file-system": "~18.0.0",
+    "expo-media-library": "~17.0.0",
+    "expo-network": "~7.0.0",
+    "expo-secure-store": "~14.0.0",
+    "expo-sharing": "~13.0.0",
+    "expo-status-bar": "~2.0.0",
+    "expo-task-manager": "~12.0.0",
+    "react": "18.3.1",
+    "react-native": "0.76.5"
+  },
+  "devDependencies": {
+    "@types/react": "~18.3.12",
+    "typescript": "^5.6.2"
+  }
+}

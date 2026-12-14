@@ -1,7 +1,8 @@
 import { OnModuleDestroy } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
-export declare class DatabaseService extends PrismaClient implements OnModuleDestroy {
+export declare class DatabaseService implements OnModuleDestroy {
     readonly required: boolean;
+    private client?;
+    private getClient;
     health(): Promise<{
         configured: boolean;
         connected: boolean;

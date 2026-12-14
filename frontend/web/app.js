@@ -1,161 +1,2855 @@
-const api = '/api';
-let token = sessionStorage.getItem('mynas.accessToken');
-let user;
-let files = [];
+const API = '/api';
+
+let token = localStorage.getItem('mynas.accessToken') || sessionStorage.getItem('mynas.accessToken');
+let currentUser = null;
+let allFilesCache = [];
 let activeFolderId = null;
 const folderHistory = [];
-const typeIcon = { image: '▧', video: '▶', audio: '♪', document: '▤', archive: '▱', other: '▢' };
-const typeLabel = { image: 'Image', video: 'Video', audio: 'Audio', document: 'Document', archive: 'Archive', other: 'File' };
-const bytes = (value = 0) => value >= 1e9 ? `${(value / 1e9).toFixed(1)} GB` : value >= 1e6 ? `${(value / 1e6).toFixed(1)} MB` : `${(value / 1e3).toFixed(1)} KB`;
-const date = (value) => value ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value)) : '—';
+let filesViewMode = localStorage.getItem('mynas.filesView') || 'list';
+let filesSortBy = 'modified';
+let timelineMode = 'months';
+let activeUploadController = null;
+let activeUploadSessionId = null;
+let liveBackupState = {
+  running: false,
+  paused: false,
+  runId: null,
+  deviceName: /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone' : /Android/i.test(navigator.userAgent) ? 'Android Phone' : 'Computer',
+  targetFolder: /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone Backup' : 'Mobile Backup',
+  totalFiles: 0,
+  completedFiles: 0,
+  skippedDuplicates: 0,
+  failedFiles: 0,
+  totalBytes: 0,
+  uploadedBytes: 0,
+  currentFileName: null,
+  currentFilePercent: 0,
+  speedBytesPerSec: 0,
+  etaSeconds: null,
+  failedFilesQueue: [],
+  failedItems: [],
+};
+let backupPollTimer = null;
+let lightboxList = [];
+let lightboxIndex = 0;
+let activeLoginOtpChallengeId = null;
+let activeResetOtpChallengeId = null;
+const thumbUrlCache = new Map();
 
-async function request(path, options = {}) {
+const TYPE_ICON = { image: '▧', video: '▶', audio: '♪', document: '▤', archive: '▱', other: '▢', folder: '📁' };
+const TYPE_LABEL = { image: 'Photo', video: 'Video', audio: 'Audio', document: 'Document', archive: 'Archive', other: 'File', folder: 'Folder' };
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function esc(value = '') {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatBytes(value = 0) {
+  const n = Number(value) || 0;
+  if (n >= 1e12) return `${(n / 1e12).toFixed(2)} TB`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function formatDate(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+}
+
+function formatDateTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);
+}
+
+function toast(message, kind = 'info') {
+  const stack = $('#toast-stack');
+  const node = document.createElement('div');
+  node.className = `toast ${kind}`;
+  node.textContent = message;
+  stack.append(node);
+  setTimeout(() => node.remove(), 3800);
+}
+
+async function apiRequest(path, options = {}) {
   const headers = new Headers(options.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(`${api}${path}`, { ...options, headers });
-  if (response.status === 401) { signOut(); throw new Error('Please sign in to MyNAS.'); }
-  if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || 'Request could not be completed.'); }
+  const response = await fetch(`${API}${path}`, { ...options, headers });
+  if (response.status === 401 && !options.skipAuthRedirect) {
+    signOut(false);
+    throw new Error('Session expired. Please sign in again.');
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const msg = Array.isArray(body.message) ? body.message.join(', ') : body.message;
+    throw new Error(msg || `Request failed (${response.status})`);
+  }
   return response.status === 204 ? undefined : response.json();
 }
 
-function signOut() { token = null; user = null; sessionStorage.removeItem('mynas.accessToken'); document.querySelector('#login-screen').classList.remove('hidden'); }
-function requirePasswordSetup() { document.querySelector('#password-setup-error').textContent = ''; document.querySelector('#password-setup-modal').showModal(); }
-function show(view) { document.querySelectorAll('.view').forEach((element) => element.hidden = element.id !== `${view}-view`); }
-function page() { return location.hash.slice(1) || 'dashboard'; }
-function setActive() { document.querySelectorAll('.nav-link').forEach((link) => link.classList.toggle('active', link.getAttribute('href') === `#${page()}`)); }
-async function download(file) { const response = await fetch(`${api}/files/${file.id}/download`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error('Download could not be completed.'); const link = document.createElement('a'); link.href = URL.createObjectURL(await response.blob()); link.download = file.name; link.click(); URL.revokeObjectURL(link.href); }
-function fileThumb(file, node) { node.querySelector('span').textContent = typeIcon[file.type] || '▢'; if (file.type === 'image') { fetch(`${api}/files/${file.id}/thumbnail`, { headers: { Authorization: `Bearer ${token}` } }).then((response) => response.ok ? response.blob() : null).then((blob) => { if (!blob) return; const image = document.createElement('img'); image.src = URL.createObjectURL(blob); image.alt = file.name; node.replaceChildren(image); }).catch(() => {}); } }
-function card(file) { const fragment = document.querySelector('#file-card-template').content.cloneNode(true); const root = fragment.querySelector('.file-card'); root.querySelector('strong').textContent = file.name; root.querySelector('small').textContent = `${bytes(file.size)} · ${date(file.modifiedAt)}`; fileThumb(file, root.querySelector('.file-thumb')); root.querySelector('.card-menu').addEventListener('click', () => fileActions(file)); return fragment; }
-function fileActions(file) {
-  const action = window.prompt(`Actions for ${file.name}: download, favorite, share, family-share, versions, snapshot, trash, rename`, 'download');
-  if (!action) return;
-  if (action === 'download') download(file).catch((error) => alert(error.message));
-  if (action === 'favorite') request(`/files/${file.id}/favorite`, { method: 'POST' }).then(render).catch(alert);
-  if (action === 'trash') request(`/files/${file.id}`, { method: 'DELETE' }).then(render).catch(alert);
-  if (action === 'rename') {
-    const name = window.prompt('New file name', file.name);
-    if (name) request(`/files/${file.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).then(render).catch(alert);
+function saveToken(accessToken, persistent = true) {
+  token = accessToken;
+  localStorage.removeItem('mynas.accessToken');
+  sessionStorage.removeItem('mynas.accessToken');
+  (persistent ? localStorage : sessionStorage).setItem('mynas.accessToken', accessToken);
+}
+
+function signOut(showToast = true) {
+  token = null;
+  currentUser = null;
+  allFilesCache = [];
+  activeFolderId = null;
+  folderHistory.length = 0;
+  localStorage.removeItem('mynas.accessToken');
+  sessionStorage.removeItem('mynas.accessToken');
+  closeAllDropdowns();
+  $('#login-screen').classList.remove('hidden');
+  if (showToast) toast('Signed out of MyNAS');
+}
+
+function currentPage() {
+  return (location.hash.slice(1) || 'dashboard').split('?')[0];
+}
+
+function showView(viewId) {
+  $$('.view').forEach((el) => { el.hidden = el.id !== `${viewId}-view`; });
+}
+
+function updateActiveNav() {
+  const p = currentPage();
+  $$('.nav-link').forEach((link) => {
+    link.classList.toggle('active', link.getAttribute('href') === `#${p}`);
+  });
+  $$('.mnav-item[data-mnav]').forEach((item) => {
+    item.classList.toggle('active', item.dataset.mnav === p);
+  });
+  closeMobileSidebar();
+}
+
+function closeMobileSidebar() {
+  $('#sidebar').classList.remove('open');
+  $('#sidebar-scrim').classList.remove('open');
+}
+
+function closeAllDropdowns() {
+  $('#profile-menu').hidden = true;
+  $('#notifications-menu').hidden = true;
+  $('#profile-menu-button').setAttribute('aria-expanded', 'false');
+}
+
+function openActionModal(title, htmlContent, onMount) {
+  $('#action-modal-title').textContent = title;
+  const body = $('#action-modal-body');
+  body.innerHTML = htmlContent;
+  const modal = $('#action-modal');
+  modal.showModal();
+  if (onMount) onMount(body, () => modal.close());
+}
+
+async function loadThumbInto(file, container) {
+  container.innerHTML = `<span>${file.isFolder ? TYPE_ICON.folder : (TYPE_ICON[file.type] || '▢')}</span>`;
+  if (file.isFolder || !['image', 'video'].includes(file.type)) return;
+  if (thumbUrlCache.has(file.id)) {
+    const img = document.createElement('img');
+    img.src = thumbUrlCache.get(file.id);
+    img.alt = file.name;
+    img.loading = 'lazy';
+    container.replaceChildren(img);
+    return;
   }
-  if (action === 'snapshot') request(`/files/${file.id}/versions`, { method: 'POST' }).then(() => alert('Version snapshot created.')).catch((error) => alert(error.message));
-  if (action === 'versions') request(`/files/${file.id}/versions`).then(async (versions) => {
-    if (!versions.length) { alert('No saved versions.'); return; }
-    const selected = window.prompt(versions.map((version, index) => `${index + 1}. ${version.name} · ${bytes(version.size)} · ${date(version.createdAt)}`).join('\n'), '1');
-    const version = versions[Number(selected) - 1];
-    if (version && confirm(`Restore version from ${date(version.createdAt)}?`)) request(`/files/${file.id}/versions/${version.id}/restore`, { method: 'POST' }).then(render).catch((error) => alert(error.message));
-  }).catch((error) => alert(error.message));
-  if (action === 'share') request(`/files/${file.id}/shares`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ permission: 'DOWNLOAD' }) }).then(async (share) => {
-    try { await navigator.clipboard.writeText(share.shareUrl); alert('Share link copied.'); }
-    catch { window.prompt('Copy this link', share.shareUrl); }
-  }).catch(alert);
-  if (action === 'family-share') request('/family/members').then(async (members) => {
-    const choices = members.filter((member) => member.id !== user.id).map((member) => `${member.username} (${member.displayName})`).join('\n');
-    const username = window.prompt(`Share with family member by username:\n${choices}`);
-    const recipient = members.find((member) => member.username === username?.trim().toLowerCase());
-    if (!recipient) return;
-    await request(`/files/${file.id}/family-shares`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipientUserId: recipient.id, permission: 'DOWNLOAD' }) });
-    alert(`Shared with ${recipient.displayName}.`);
-  }).catch((error) => alert(error.message));
-}
-function renderCards(target, values) { target.replaceChildren(); if (!values.length) target.innerHTML = '<p class="empty">Nothing here yet.</p>'; values.forEach((file) => target.append(card(file))); }
-
-async function dashboard() {
-  show('dashboard'); const root = document.querySelector('#dashboard-view'); const [storage, health, all] = await Promise.all([request('/storage'), request('/health'), request('/files')]); files = all;
-  const categories = [['▰','Total Storage', bytes(storage.usedBytes)], ['▧','Photos', all.filter((f) => f.type === 'image').length.toLocaleString()], ['▶','Videos', all.filter((f) => f.type === 'video').length.toLocaleString()], ['▤','Documents', all.filter((f) => f.type === 'document').length.toLocaleString()], ['♟','Family Users', user?.role === 'ADMIN' ? 'Manage' : 'Private']];
-  root.innerHTML = `<div class="stats-grid">${categories.map(([icon,label,value]) => `<article class="stat"><span class="stat-icon">${icon}</span><div><small>${label}</small><strong>${value}</strong>${label === 'Total Storage' ? `<small>${bytes(storage.availableBytes)} free</small>` : ''}</div></article>`).join('')}</div><section class="panel"><div class="panel-head"><h2>Recent Files</h2><a href="#files">View All</a></div><div class="recent-grid" id="recent-files"></div></section><section class="panel"><div class="panel-head"><h2>Photos Timeline</h2><a>${health.status === 'online' ? 'Device online' : health.status}</a></div><div class="timeline-tabs"><button>Years</button><button class="selected">Months</button><button>Days</button></div><div class="timeline-year"><b>2026</b><div class="timeline-strip">${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov'].map((month) => `<div class="month-tile"><div></div><small>${month}</small></div>`).join('')}</div></div></section>`;
-  renderCards(root.querySelector('#recent-files'), all.slice(0, 7));
-}
-
-function tableRow(file) { const fragment = document.querySelector('#file-row-template').content.cloneNode(true); const row = fragment.querySelector('.file-row'); row.querySelector('.row-type').textContent = typeIcon[file.type] || '▢'; row.querySelector('strong').textContent = file.name; row.querySelector('.file-kind').textContent = typeLabel[file.type] || 'File'; row.querySelector('.file-size').textContent = bytes(file.size); row.querySelector('.file-date').textContent = date(file.modifiedAt); row.querySelector('.row-action').addEventListener('click', () => fileActions(file)); return fragment; }
-async function filesPage(kind) {
-  show('files'); const root = document.querySelector('#files-view'); const query = document.querySelector('#search-input').value; const route = { files: '', music: 'audio', docs: 'document', shared: '', favorites: '', trash: '' }; const label = { files: 'Files', music: 'Music', docs: 'Documents', shared: 'Shared Files', favorites: 'Favorites', trash: 'Trash' }[kind] || 'Files';
-  let data = kind === 'favorites' ? await request('/favorites') : kind === 'trash' ? await request('/trash') : kind === 'files' ? await request(`/folders${activeFolderId ? `?parentId=${encodeURIComponent(activeFolderId)}` : ''}`) : await request(`/files?q=${encodeURIComponent(query)}${route[kind] ? `&type=${route[kind]}` : ''}`); if (kind === 'shared') { const received = await request('/family-shares/received'); data = [...data.filter((file) => file.shared), ...received.filter((file) => !data.some((own) => own.id === file.id))]; } if (kind === 'trash') data = data.map((item) => ({ ...item.file, trashedAt: item.trashedAt }));
-  root.innerHTML = `<h1 class="view-title">${label}</h1><section class="file-workspace"><div class="file-toolbar"><button class="quiet-button" id="folder-back" ${kind === 'files' && activeFolderId ? '' : 'disabled'}>Back</button><span class="breadcrumb"><b>MyNAS</b> / ${label}${folderHistory.length ? ` / ${folderHistory.map((item) => item.name).join(' / ')}` : ''}</span>${kind !== 'trash' ? '<label class="primary-button">Upload<input id="upload-input" type="file" multiple hidden /></label><button class="quiet-button" id="new-folder">New Folder</button><small id="upload-status" role="status" aria-live="polite"></small>' : ''}</div><div class="file-table-head"><span></span><span></span><span>Name</span><span>Type</span><span>Size</span><span>Modified</span><span></span></div><div id="file-rows"></div></section>`;
-  const rows = root.querySelector('#file-rows'); if (!data.length) rows.innerHTML = '<p class="empty">No files to show.</p>'; data.forEach((file) => { const row = tableRow(file); const name = row.querySelector('strong'); if (kind === 'files' && file.isFolder) { name.style.cursor = 'pointer'; name.addEventListener('click', () => { folderHistory.push({ id: file.id, name: file.name }); activeFolderId = file.id; filesPage('files'); }); } if (kind === 'trash') { row.querySelector('.row-action').textContent = '↶'; row.querySelector('.row-action').addEventListener('click', () => request(`/trash/${file.id}/restore`, { method: 'POST' }).then(render).catch(alert)); } rows.append(row); });
-  root.querySelector('#folder-back')?.addEventListener('click', () => { folderHistory.pop(); activeFolderId = folderHistory.at(-1)?.id ?? null; filesPage('files'); });
-  root.querySelector('#upload-input')?.addEventListener('change', uploadFiles); root.querySelector('#new-folder')?.addEventListener('click', async () => { const name = window.prompt('Folder name'); if (name) { await request('/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, ...(activeFolderId ? { parentId: activeFolderId } : {}) }) }); render(); } });
-}
-
-async function photos() { show('photos'); const root = document.querySelector('#photos-view'); const images = await request('/files?type=image'); root.innerHTML = `<h1 class="view-title">Photos</h1><div class="photo-toolbar"><button class="selected">All</button><button>Albums</button><button>People</button><button>Places</button></div><div class="gallery-grid" id="gallery"></div>`; const gallery = root.querySelector('#gallery'); if (!images.length) gallery.innerHTML = '<p class="empty">Upload photos to start your private gallery.</p>'; images.forEach((file) => { const item = document.createElement('article'); item.title = file.name; fileThumb(file, item); item.addEventListener('click', () => download(file).catch((error) => alert(error.message))); gallery.append(item); }); }
-async function videos() { show('videos'); const root = document.querySelector('#videos-view'); const videos = await request('/files?type=video'); root.innerHTML = `<h1 class="view-title">Videos</h1><section class="video-player"><button>▶</button><div class="video-controls">▶ <span></span> 00:00 / 02:24</div></section><section class="panel"><div class="panel-head"><h2>Video Library</h2></div><div class="recent-grid" id="video-list"></div></section>`; renderCards(root.querySelector('#video-list'), videos); }
-
-function managementCard(title, inner) { return `<article class="management-card"><h2>${title}</h2>${inner}</article>`; }
-async function storageManagement() {
-  show('management');
-  const root = document.querySelector('#management-view');
-  const [health, devices] = await Promise.all([request('/storage/health').catch(() => null), request('/storage/devices').catch(() => [])]);
-  root.innerHTML = `<h1 class="view-title">Storage</h1><div class="management-grid">${managementCard('Storage status', `<div class="management-list"><article class="management-row"><span>▰</span><div><strong>${health?.state || 'Unavailable'}</strong><small>${health ? JSON.stringify(health) : 'Storage health is unavailable.'}</small></div></article></div>`)}</div><section class="management-card storage-devices"><h2>Detected Storage Devices</h2><p class="storage-security-note">Drive passwords are sent only to the appliance unlock endpoint and are never shown after entry.</p><div class="management-list">${devices.map((item) => `<article class="management-row storage-device"><span>${item.encrypted ? 'Locked' : 'Disk'}</span><div><strong>${item.name}</strong><small>${item.manufacturer || 'Unknown manufacturer'} · ${bytes(item.capacityBytes)} · ${item.encryptionType}${item.locked ? ' · Locked' : ' · Available'}</small></div><button class="quiet-button" data-unlock="${item.id}" ${item.encrypted && item.locked ? '' : 'disabled'}>${item.encrypted && item.locked ? 'Unlock' : 'Ready'}</button></article>`).join('') || '<p class="empty">No Linux storage devices were reported. Device discovery runs only on the Raspberry Pi appliance.</p>'}</div></section>`;
-  root.querySelectorAll('[data-unlock]').forEach((button) => button.addEventListener('click', async () => {
-    const password = window.prompt('Enter the storage-device password. It is never displayed after entry.');
-    if (!password) return;
-    const remember = window.confirm('Remember this drive for automatic appliance unlock? Choose this only on a physically trusted NAS.');
-    try {
-      await request(`/storage/devices/${button.dataset.unlock}/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, remember }) });
-      alert('Drive unlock request completed. Mount validation is the next appliance step.');
-      storageManagement();
-    } catch (error) { alert(error.message); }
-  }));
-}
-async function familyManagement() {
-  show('management');
-  const root = document.querySelector('#management-view');
-  const summary = await request('/family/storage/summary');
-  root.innerHTML = `<div class="panel-head"><h1 class="view-title">Family Members</h1><div><button class="quiet-button" id="allocate-equal">Auto allocate equally</button> <button class="primary-button" id="add-user">+ Add User</button></div></div><section class="management-card"><p class="form-copy">Family storage capacity: ${bytes(summary.totalBytes)}. Automatic allocation divides total capacity across active permanent members without changing existing quotas below current usage.</p><div class="user-table">${summary.users.map(({ user: member, usage }) => `<article class="user-row"><div><strong>${member.displayName}</strong><small>${member.username} · ${member.role.replace('_', ' ')}</small></div><span>${usage.quotaBytes === null ? 'No quota' : `${bytes(usage.usedBytes)} / ${bytes(usage.quotaBytes)}`}</span><span>${usage.remainingBytes === null ? 'Unlimited' : `${bytes(usage.remainingBytes)} free`}</span><span class="status ${member.enabled ? 'ok' : 'warn'}">${member.enabled ? 'Active' : 'Disabled'}</span><div><button class="quiet-button" data-quota="${member.id}">Quota</button> <button class="quiet-button" data-user-toggle="${member.id}" data-enabled="${member.enabled}">${member.enabled ? 'Suspend' : 'Enable'}</button> <button class="quiet-button" data-user-reset="${member.id}">Reset password</button></div></article>`).join('')}</div></section>`;
-  root.querySelector('#add-user').addEventListener('click', () => document.querySelector('#user-modal').showModal());
-  root.querySelector('#allocate-equal').addEventListener('click', async () => { if (!confirm('Allocate equal quotas across active permanent family members?')) return; try { await request('/family/storage/allocate-equal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); familyManagement(); } catch (error) { alert(error.message); } });
-  root.querySelectorAll('[data-quota]').forEach((button) => button.addEventListener('click', async () => { const current = summary.users.find((item) => item.user.id === button.dataset.quota)?.usage; const gigabytes = window.prompt('Quota in GB. Enter 0 to block new uploads.', current?.quotaBytes === null ? '' : String(Math.floor(current.quotaBytes / 1e9))); if (gigabytes === null || !/^\d+$/.test(gigabytes)) return; try { await request(`/family/storage/users/${button.dataset.quota}/quota`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limitBytes: Number(gigabytes) * 1e9 }) }); familyManagement(); } catch (error) { alert(error.message); } }));
-  root.querySelectorAll('[data-user-toggle]').forEach((button) => button.addEventListener('click', async () => { const operation = button.dataset.enabled === 'true' ? 'disable' : 'enable'; if (!confirm(`${operation === 'disable' ? 'Suspend' : 'Enable'} this account?`)) return; try { await request(`/users/${button.dataset.userToggle}/${operation}`, { method: 'POST' }); familyManagement(); } catch (error) { alert(error.message); } }));
-  root.querySelectorAll('[data-user-reset]').forEach((button) => button.addEventListener('click', async () => { const temporaryPassword = window.prompt('Enter a temporary password of at least 12 characters. The member must replace it on next sign-in.'); if (!temporaryPassword) return; try { await request(`/users/${button.dataset.userReset}/reset-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ temporaryPassword }) }); alert('Temporary password set. Existing sessions were revoked.'); } catch (error) { alert(error.message); } }));
-}
-async function management(kind) {
-  if (kind === 'storage') return storageManagement();
-  if (kind === 'users') return familyManagement();
-  show('management'); const root = document.querySelector('#management-view');
-  if (kind === 'security') { const summary = await request('/security/summary'); root.innerHTML = `<h1 class="view-title">Security Dashboard</h1><div class="management-grid">${managementCard('Alerts', `<div class="management-list">${summary.alerts.map((alert) => `<article class="management-row"><span>!</span><div><strong>${alert.title}</strong><small>${alert.detail}</small></div><small>${date(alert.at)}</small></article>`).join('') || '<p class="empty">No active security alerts.</p>'}</div>`)}${managementCard('Recent login activity', `<div class="management-list">${summary.recentLogins.slice(0, 10).map((event) => `<article class="management-row"><span>◉</span><div><strong>Successful login</strong><small>${event.subject || 'Account'}</small></div><small>${date(event.at)}</small></article>`).join('') || '<p class="empty">No login activity.</p>'}</div>`)}</div>`; return; }
-  if (kind === 'users') { const users = await request('/users'); root.innerHTML = `<div class="panel-head"><h1 class="view-title">Users</h1><button class="primary-button" id="add-user">+ Add User</button></div><section class="management-card"><div class="user-table">${users.map((item) => `<article class="user-row"><div><strong>${item.displayName}</strong><small>${item.username}</small></div><span>${item.role.replace('_',' ')}</span><span>${item.expiresAt ? date(item.expiresAt) : 'Permanent'}</span><span class="status ${item.enabled ? 'ok' : 'warn'}">${item.enabled ? 'Active' : 'Disabled'}</span><button class="quiet-button" data-user="${item.id}">${item.enabled ? 'Disable' : 'Disabled'}</button></article>`).join('')}</div></section>`; root.querySelector('#add-user').addEventListener('click', () => document.querySelector('#user-modal').showModal()); root.querySelectorAll('[data-user]').forEach((button) => button.addEventListener('click', () => request(`/users/${button.dataset.user}/disable`, { method: 'POST' }).then(render).catch(alert))); return; }
-  if (kind === 'audit') { const events = await request('/audit'); root.innerHTML = `<h1 class="view-title">Audit Logs</h1>${managementCard('Today', `<div class="management-list">${events.map((event) => `<article class="management-row"><span>◷</span><div><strong>${event.event}</strong><small>${event.detail || event.name || 'MyNAS activity'}</small></div><small>${date(event.at)}</small></article>`).join('') || '<p class="empty">No activity recorded.</p>'}</div>`)}`; return; }
-  if (kind === 'share-links') { const shared = (await request('/files')).filter((file) => file.shared); root.innerHTML = `<h1 class="view-title">Share Links</h1>${managementCard('Shared files', `<div class="management-list">${shared.map((file) => `<article class="management-row"><span>↗</span><div><strong>${file.name}</strong><small>Use file actions to create or revoke links.</small></div><button class="quiet-button" data-file="${file.id}">Open</button></article>`).join('') || '<p class="empty">No active share links.</p>'}</div>`)}`; root.querySelectorAll('[data-file]').forEach((button) => button.addEventListener('click', () => window.open(`${api}/files/${button.dataset.file}/download`, '_blank', 'noopener'))); return; }
-  const [storage, device, backups] = await Promise.all([request('/storage/health').catch(() => null), request('/device').catch(() => null), request('/backups/jobs').catch(() => [])]); root.innerHTML = `<h1 class="view-title">${kind === 'storage' ? 'Storage' : kind === 'health' ? 'Device Health' : 'Settings'}</h1><div class="management-grid">${managementCard('Storage status', `<div class="management-list"><article class="management-row"><span>▰</span><div><strong>${storage?.state || 'Unavailable'}</strong><small>${storage ? JSON.stringify(storage) : 'Administrator access required.'}</small></div></article></div>`)}${managementCard('Remote access', `<div class="management-list"><article class="management-row"><span>◉</span><div><strong>${device?.remoteAccess?.status || 'Not configured'}</strong><small>${device?.deviceId || 'Configure a gateway on your MyNAS appliance.'}</small></div></article></div>`)}${managementCard('Backup jobs', `<div class="management-list">${backups.map((backup) => `<article class="management-row"><span>▣</span><div><strong>${backup.name}</strong><small>${backup.lastResult || 'Not yet run'}</small></div><button class="quiet-button" data-backup="${backup.id}">Run</button></article>`).join('') || '<p class="empty">No backup jobs yet.</p>'}</div>`)}</div>`; root.querySelectorAll('[data-backup]').forEach((button) => button.addEventListener('click', () => request(`/backups/jobs/${button.dataset.backup}/run`, { method: 'POST' }).then(render).catch(alert))); }
-
-async function uploadFiles(event) {
-  const filesToUpload = [...event.target.files];
-  const status = document.querySelector('#upload-status');
-  const chunkSize = 8 * 1024 * 1024;
   try {
-    for (const file of filesToUpload) {
-      const session = await request(`/uploads${activeFolderId ? `?parentId=${encodeURIComponent(activeFolderId)}` : ''}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: file.name, expectedSize: file.size, mimeType: file.type || 'application/octet-stream' }),
-      });
-      let offset = session.receivedSize;
-      while (offset < file.size) {
-        const end = Math.min(offset + chunkSize, file.size);
-        status.textContent = `Uploading ${file.name}: ${Math.floor(offset / file.size * 100)}%`;
-        try {
-          await request(`/uploads/${session.id}/chunks`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${end - 1}/${file.size}` },
-            body: file.slice(offset, end),
-          });
-          offset = end;
-        } catch (error) {
-          const current = await request(`/uploads/${session.id}`);
-          if (current.receivedSize === offset) throw error;
-          offset = current.receivedSize;
-        }
-      }
-      await request(`/uploads/${session.id}/finalize`, { method: 'POST' });
+    const res = await fetch(`${API}/files/${file.id}/thumbnail`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return;
+    const url = URL.createObjectURL(await res.blob());
+    thumbUrlCache.set(file.id, url);
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = file.name;
+    img.loading = 'lazy';
+    container.replaceChildren(img);
+  } catch {
+    // Fallback icon stays visible
+  }
+}
+
+async function downloadFile(file) {
+  try {
+    const res = await fetch(`${API}/files/${file.id}/download`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error('Download failed.');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Downloading ${file.name}`, 'ok');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function openPreview(file, galleryContext = null) {
+  if (file.isFolder) {
+    folderHistory.push({ id: file.id, name: file.name });
+    activeFolderId = file.id;
+    if (currentPage() !== 'files') location.hash = '#files';
+    else render();
+    return;
+  }
+
+  lightboxList = galleryContext || [file];
+  lightboxIndex = Math.max(0, lightboxList.findIndex((item) => item.id === file.id));
+  await renderLightboxItem();
+  $('#preview-modal').showModal();
+}
+
+async function renderLightboxItem() {
+  const file = lightboxList[lightboxIndex];
+  if (!file) return;
+  $('#preview-title').textContent = file.name;
+  $('#preview-meta').textContent = `${TYPE_LABEL[file.type] || 'File'} · ${formatBytes(file.size)} · Modified ${formatDateTime(file.modifiedAt)}`;
+  $('#preview-prev').hidden = lightboxList.length <= 1;
+  $('#preview-next').hidden = lightboxList.length <= 1;
+  $('#preview-download').onclick = () => downloadFile(file);
+
+  const stage = $('#preview-stage');
+  stage.innerHTML = '<p style="color:#fff">Loading preview...</p>';
+
+  try {
+    const ticket = await apiRequest(`/files/${file.id}/stream-ticket`, { method: 'POST' });
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+
+    if (file.type === 'image') {
+      stage.innerHTML = `<img src="${esc(ticket.previewUrl)}" alt="${esc(file.name)}" />`;
+    } else if (file.type === 'video') {
+      stage.innerHTML = `<div style="width:100%;display:grid;gap:10px;justify-items:center">
+        <video id="lb-video" controls autoplay playsinline src="${esc(ticket.transcodeReady ? ticket.stream720pUrl : ticket.streamOriginalUrl)}"></video>
+        <div style="display:flex;gap:8px;align-items:center;color:#dce9ff;font-size:12px">
+          <span>Stream quality:</span>
+          <button type="button" class="quiet-button sm" id="lb-q-720" ${ticket.transcodeReady ? '' : 'disabled'}>720p Mobile Saver (4G/5G)${ticket.transcodeReady ? '' : ' — Processing/Original'}</button>
+          <button type="button" class="quiet-button sm" id="lb-q-orig">Original Quality</button>
+        </div>
+      </div>`;
+      const vid = $('#lb-video', stage);
+      $('#lb-q-720', stage)?.addEventListener('click', () => { const t = vid.currentTime; vid.src = ticket.stream720pUrl; vid.currentTime = t; vid.play().catch(() => {}); });
+      $('#lb-q-orig', stage)?.addEventListener('click', () => { const t = vid.currentTime; vid.src = ticket.streamOriginalUrl; vid.currentTime = t; vid.play().catch(() => {}); });
+    } else if (file.type === 'audio') {
+      stage.innerHTML = `<div style="width:min(540px,100%);text-align:center;color:#fff"><p style="font-size:48px;margin:0 0 12px">♪</p><p>${esc(file.name)}</p><audio controls autoplay src="${esc(ticket.streamUrl)}" style="width:100%"></audio></div>`;
+    } else if (ext === 'pdf') {
+      stage.innerHTML = `<iframe src="${esc(ticket.previewUrl)}" title="${esc(file.name)}"></iframe>`;
+    } else if (['txt', 'md', 'json', 'csv', 'log', 'xml', 'yml', 'yaml', 'js', 'ts', 'css', 'html', 'sh'].includes(ext)) {
+      const res = await fetch(ticket.previewUrl);
+      const text = await res.text();
+      stage.innerHTML = `<pre>${esc(text.slice(0, 120000))}</pre>`;
+    } else {
+      stage.innerHTML = `<div style="text-align:center;color:#fff;padding:24px"><p style="font-size:44px;margin:0 0 8px">${TYPE_ICON[file.type] || '▢'}</p><p>Inline preview is not available for <strong>${esc(file.name)}</strong>.</p><button type="button" class="primary-button" id="stage-dl-btn">Download file</button></div>`;
+      $('#stage-dl-btn', stage)?.addEventListener('click', () => downloadFile(file));
     }
-    status.textContent = filesToUpload.length ? 'Upload complete' : '';
+  } catch (error) {
+    stage.innerHTML = `<p style="color:#ff9ba9">${esc(error.message)}</p>`;
+  }
+}
+
+/* ---------------- FILE ACTION MODALS ---------------- */
+function openFileActionSheet(file) {
+  const actions = [];
+  if (!file.isFolder) actions.push({ id: 'preview', label: '👁 Preview / Play' });
+  if (!file.isFolder) actions.push({ id: 'download', label: '⬇ Download' });
+  actions.push({ id: 'rename', label: '✎ Rename' });
+  actions.push({ id: 'move', label: '⇄ Move to folder' });
+  if (!file.isFolder) actions.push({ id: 'copy', label: '❐ Make a copy' });
+  if (!file.isFolder) actions.push({ id: 'favorite', label: '★ Add to Favorites' });
+  if (!file.isFolder) actions.push({ id: 'share', label: '⌁ Create Public Share Link' });
+  if (!file.isFolder) actions.push({ id: 'family-share', label: '♟ Share with Family Member' });
+  if (file.isFolder) actions.push({ id: 'folder-perms', label: '⛨ Folder Permissions (Family / Guests)' });
+  if (!file.isFolder) actions.push({ id: 'versions', label: '◷ Version History & Snapshots' });
+  actions.push({ id: 'trash', label: '⌫ Move to Trash', danger: true });
+
+  openActionModal(
+    file.name,
+    `<p class="form-copy" style="margin-bottom:12px">${file.isFolder ? 'Folder' : `${TYPE_LABEL[file.type] || 'File'} · ${formatBytes(file.size)}`} · Modified ${formatDateTime(file.modifiedAt)}</p>
+     <div class="action-sheet">${actions.map((a) => `<button type="button" class="${a.danger ? 'danger-button' : 'quiet-button'}" data-file-act="${a.id}">${a.label}</button>`).join('')}</div>`,
+    (body, close) => {
+      $$('[data-file-act]', body).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const act = btn.dataset.fileAct;
+          close();
+          if (act === 'preview') openPreview(file);
+          else if (act === 'download') downloadFile(file);
+          else if (act === 'rename') openRenameModal(file);
+          else if (act === 'move') openMoveModal(file);
+          else if (act === 'copy') await copyFileAction(file);
+          else if (act === 'favorite') await toggleFavoriteAction(file);
+          else if (act === 'share') openCreateShareModal(file);
+          else if (act === 'family-share') openFamilyShareModal(file);
+          else if (act === 'folder-perms') openFolderPermissionsModal(file);
+          else if (act === 'versions') openVersionsModal(file);
+          else if (act === 'trash') openConfirmTrashModal(file);
+        });
+      });
+    },
+  );
+}
+
+function openRenameModal(file) {
+  openActionModal(
+    `Rename ${file.isFolder ? 'Folder' : 'File'}`,
+    `<form id="rename-form"><label>New name<input name="name" value="${esc(file.name)}" required /></label><p class="form-error" id="rename-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-rename">Cancel</button><button type="submit" class="primary-button">Save name</button></div></form>`,
+    (body, close) => {
+      $('#cancel-rename', body).addEventListener('click', close);
+      $('#rename-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = new FormData(e.currentTarget).get('name');
+        try {
+          await apiRequest(`/files/${file.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+          close();
+          toast('Renamed successfully', 'ok');
+          render();
+        } catch (err) {
+          $('#rename-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+async function openMoveModal(file) {
+  const all = await apiRequest('/files');
+  const folders = all.filter((item) => item.isFolder && item.id !== file.id);
+  openActionModal(
+    `Move "${file.name}"`,
+    `<form id="move-form">
+      <label>Destination folder
+        <select name="targetParentId">
+          <option value="">MyNAS Root</option>
+          ${folders.map((f) => `<option value="${esc(f.id)}" ${f.id === file.parentId ? 'selected' : ''}>📁 ${esc(f.name)}</option>`).join('')}
+        </select>
+      </label>
+      <p class="form-error" id="move-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-move">Cancel</button><button type="submit" class="primary-button">Move here</button></div>
+    </form>`,
+    (body, close) => {
+      $('#cancel-move', body).addEventListener('click', close);
+      $('#move-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const target = new FormData(e.currentTarget).get('targetParentId') || null;
+        try {
+          await apiRequest(`/files/${file.id}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetParentId: target }) });
+          close();
+          toast(`Moved ${file.name}`, 'ok');
+          render();
+        } catch (err) {
+          $('#move-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+async function copyFileAction(file) {
+  try {
+    const copied = await apiRequest(`/files/${file.id}/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetParentId: file.parentId ?? null }),
+    });
+    toast(`Created copy "${copied.name}"`, 'ok');
+    render();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function toggleFavoriteAction(file) {
+  try {
+    await apiRequest(`/files/${file.id}/favorite`, { method: 'POST' });
+    toast(`Added "${file.name}" to Favorites`, 'ok');
+    render();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function openCreateShareModal(file) {
+  openActionModal(
+    `Share "${file.name}"`,
+    `<form id="share-form">
+      <label>Access permission
+        <select name="permission">
+          <option value="DOWNLOAD">View &amp; Download</option>
+          <option value="VIEW">View metadata only</option>
+        </select>
+      </label>
+      <label>Expires at (optional)
+        <input type="datetime-local" name="expiresAt" />
+      </label>
+      <div id="share-result" hidden></div>
+      <p class="form-error" id="share-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-share">Close</button><button type="submit" class="primary-button">Generate Secure Link</button></div>
+    </form>`,
+    (body, close) => {
+      $('#cancel-share', body).addEventListener('click', close);
+      $('#share-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const expiresRaw = fd.get('expiresAt');
+        const payload = {
+          permission: fd.get('permission'),
+          ...(expiresRaw ? { expiresAt: new Date(expiresRaw).toISOString() } : {}),
+        };
+        try {
+          const share = await apiRequest(`/files/${file.id}/shares`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          const resBox = $('#share-result', body);
+          resBox.hidden = false;
+          resBox.innerHTML = `<div class="info-banner"><strong>Secure share link created:</strong><br/><input id="created-share-url" value="${esc(share.shareUrl)}" readonly style="margin-top:6px" /><button type="button" class="secondary-button sm" id="copy-share-btn" style="margin-top:8px">Copy link</button></div>`;
+          $('#copy-share-btn', resBox).addEventListener('click', async () => {
+            await navigator.clipboard.writeText(share.shareUrl).catch(() => {});
+            toast('Share link copied to clipboard', 'ok');
+          });
+          toast('Share link generated', 'ok');
+          render();
+        } catch (err) {
+          $('#share-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+async function openFamilyShareModal(file) {
+  const members = (await apiRequest('/family/members')).filter((m) => m.id !== currentUser.id);
+  if (!members.length) {
+    toast('Create another family or guest account in Users first.', 'error');
+    return;
+  }
+  openActionModal(
+    `Share "${file.name}" with Family`,
+    `<form id="fshare-form">
+      <label>Recipient
+        <select name="recipientUserId">
+          ${members.map((m) => `<option value="${esc(m.id)}">${esc(m.displayName)} (@${esc(m.username)} · ${esc(m.role.replace('_', ' '))})</option>`).join('')}
+        </select>
+      </label>
+      <label>Permission
+        <select name="permission">
+          <option value="DOWNLOAD">View &amp; Download</option>
+          <option value="VIEW">View only</option>
+        </select>
+      </label>
+      <label>Expires at (optional)<input type="datetime-local" name="expiresAt" /></label>
+      <p class="form-error" id="fshare-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-fshare">Cancel</button><button type="submit" class="primary-button">Share</button></div>
+    </form>`,
+    (body, close) => {
+      $('#cancel-fshare', body).addEventListener('click', close);
+      $('#fshare-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const expiresRaw = fd.get('expiresAt');
+        try {
+          await apiRequest(`/files/${file.id}/family-shares`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              recipientUserId: fd.get('recipientUserId'),
+              permission: fd.get('permission'),
+              ...(expiresRaw ? { expiresAt: new Date(expiresRaw).toISOString() } : {}),
+            }),
+          });
+          close();
+          toast('Shared with family member', 'ok');
+          render();
+        } catch (err) {
+          $('#fshare-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+async function openFolderPermissionsModal(folder) {
+  const [members, existing] = await Promise.all([
+    apiRequest('/family/members'),
+    apiRequest(`/folders/${folder.id}/permissions`).catch(() => []),
+  ]);
+  const others = members.filter((m) => m.id !== currentUser.id);
+  const memberById = new Map(members.map((m) => [m.id, m]));
+
+  openActionModal(
+    `Folder Permissions: ${folder.name}`,
+    `<div class="management-list" style="margin-bottom:14px">
+      ${existing.length ? existing.map((p) => {
+        const who = memberById.get(p.userId);
+        const flags = ['View', p.canDownload && 'Download', p.canUpload && 'Upload', p.canRename && 'Rename', p.canDelete && 'Delete'].filter(Boolean).join(' · ');
+        return `<div class="management-row"><div class="management-row-main"><strong>${esc(who ? `${who.displayName} (@${who.username})` : p.userId)}</strong><small>${esc(flags)}${p.expiresAt ? ` · Expires ${formatDate(p.expiresAt)}` : ''}</small></div><button type="button" class="danger-button sm" data-revoke-perm="${esc(p.userId)}">Revoke</button></div>`;
+      }).join('') : '<p class="empty-sm">Only you can currently access this folder.</p>'}
+    </div>
+    ${others.length ? `<form id="fperm-form">
+      <label>Grant access to
+        <select name="recipientUserId">
+          ${others.map((m) => `<option value="${esc(m.id)}">${esc(m.displayName)} (@${esc(m.username)} · ${esc(m.role.replace('_', ' '))})</option>`).join('')}
+        </select>
+      </label>
+      <fieldset class="checkbox-group">
+        <legend>Allowed operations</legend>
+        <label class="checkbox-inline"><input type="checkbox" checked disabled /> View folder &amp; files</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canDownload" checked /> Download files</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canUpload" /> Upload files</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canRename" /> Rename items</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canDelete" /> Delete items</label>
+      </fieldset>
+      <label>Expires at (optional)<input type="datetime-local" name="expiresAt" /></label>
+      <p class="form-error" id="fperm-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="close-fperm">Close</button><button type="submit" class="primary-button">Grant Permission</button></div>
+    </form>` : '<p class="empty-sm">Add family or temporary users to grant folder access.</p>'}`,
+    (body, close) => {
+      $('#close-fperm', body)?.addEventListener('click', close);
+      $$('[data-revoke-perm]', body).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await apiRequest(`/folders/${folder.id}/permissions/${btn.dataset.revokePerm}`, { method: 'DELETE' });
+            toast('Folder permission revoked', 'ok');
+            close();
+            openFolderPermissionsModal(folder);
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+      });
+      $('#fperm-form', body)?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const expiresRaw = fd.get('expiresAt');
+        try {
+          await apiRequest(`/folders/${folder.id}/permissions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              recipientUserId: fd.get('recipientUserId'),
+              canDownload: fd.get('canDownload') === 'on',
+              canUpload: fd.get('canUpload') === 'on',
+              canRename: fd.get('canRename') === 'on',
+              canDelete: fd.get('canDelete') === 'on',
+              ...(expiresRaw ? { expiresAt: new Date(expiresRaw).toISOString() } : {}),
+            }),
+          });
+          toast('Folder permission updated', 'ok');
+          close();
+          openFolderPermissionsModal(folder);
+        } catch (err) {
+          $('#fperm-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+async function openVersionsModal(file) {
+  const versions = await apiRequest(`/files/${file.id}/versions`).catch(() => []);
+  openActionModal(
+    `Versions: ${file.name}`,
+    `<div style="margin-bottom:12px"><button type="button" class="primary-button sm" id="create-snapshot-btn">+ Save Version Snapshot Now</button></div>
+     <div class="management-list">
+      ${versions.length ? versions.map((v) => `<div class="management-row"><div class="management-row-main"><strong>${esc(v.name)}</strong><small>${formatBytes(v.size)} · Saved ${formatDateTime(v.createdAt)}</small></div><button type="button" class="quiet-button sm" data-restore-ver="${esc(v.id)}">Restore</button></div>`).join('') : '<p class="empty-sm">No saved snapshots yet.</p>'}
+     </div>`,
+    (body, close) => {
+      $('#create-snapshot-btn', body).addEventListener('click', async () => {
+        try {
+          await apiRequest(`/files/${file.id}/versions`, { method: 'POST' });
+          toast('Version snapshot saved', 'ok');
+          close();
+          openVersionsModal(file);
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+      $$('[data-restore-ver]', body).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await apiRequest(`/files/${file.id}/versions/${btn.dataset.restoreVer}/restore`, { method: 'POST' });
+            toast('File restored to selected version', 'ok');
+            close();
+            render();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
+      });
+    },
+  );
+}
+
+function openConfirmTrashModal(file) {
+  openActionModal(
+    'Move to Trash?',
+    `<p class="form-copy">Move <strong>${esc(file.name)}</strong> to Trash? You can restore it later or delete it permanently from Trash.</p>
+     <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-trash">Cancel</button><button type="button" class="danger-button" id="confirm-trash">Move to Trash</button></div>`,
+    (body, close) => {
+      $('#cancel-trash', body).addEventListener('click', close);
+      $('#confirm-trash', body).addEventListener('click', async () => {
+        try {
+          await apiRequest(`/files/${file.id}`, { method: 'DELETE' });
+          close();
+          toast(`Moved "${file.name}" to Trash`, 'ok');
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    },
+  );
+}
+
+function openNewFolderModal() {
+  openActionModal(
+    'Create New Folder',
+    `<form id="new-folder-form"><label>Folder name<input name="name" placeholder="e.g. Family Vacation 2026" required /></label><p class="form-error" id="nf-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-nf">Cancel</button><button type="submit" class="primary-button">Create Folder</button></div></form>`,
+    (body, close) => {
+      $('#cancel-nf', body).addEventListener('click', close);
+      $('#new-folder-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = new FormData(e.currentTarget).get('name');
+        try {
+          await apiRequest('/folders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, ...(activeFolderId ? { parentId: activeFolderId } : {}) }),
+          });
+          close();
+          toast(`Folder "${name}" created`, 'ok');
+          render();
+        } catch (err) {
+          $('#nf-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+function formatEta(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return 'Calculating...';
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s left`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s left`;
+  return `${Math.floor(m / 60)}h ${m % 60}m left`;
+}
+
+function formatRunStatus(status) {
+  const map = {
+    in_progress: ['info', 'Backing Up'],
+    paused: ['warn', 'Paused'],
+    completed: ['ok', 'Completed ✓'],
+    completed_with_errors: ['warn', 'Completed with Errors'],
+    cancelled: ['muted', 'Cancelled'],
+    failed: ['danger', 'Failed'],
+  };
+  return map[status] || ['muted', status];
+}
+
+/* ---------------- RESUMABLE CHUNKED UPLOADER & BACKUP PROGRESS ENGINE ---------------- */
+async function ensureNamedFolder(folderName) {
+  const rootChildren = await apiRequest('/folders');
+  const existing = rootChildren.find((f) => f.isFolder && f.name.toLowerCase() === folderName.toLowerCase());
+  if (existing) return existing.id;
+  const created = await apiRequest('/folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: folderName }),
+  });
+  return created.id;
+}
+
+async function uploadFileList(fileList, opts = {}) {
+  const queue = [...fileList];
+  if (!queue.length) return;
+  const tray = $('#upload-tray');
+  const title = $('#upload-tray-title');
+  const bar = $('#upload-tray-bar');
+  const detail = $('#upload-tray-detail');
+  const pauseBtn = $('#pause-upload-btn');
+  const chunkSize = 8 * 1024 * 1024;
+  tray.hidden = false;
+
+  const isManagedBackup = Boolean(opts.managedBackup);
+  const skipExisting = opts.skipExisting !== false && isManagedBackup;
+  let targetParentId = opts.parentId !== undefined ? opts.parentId : activeFolderId;
+  const targetFolderLabel = opts.targetFolderName || 'Current Folder';
+  const deviceLabel = opts.deviceName || liveBackupState.deviceName;
+
+  if (isManagedBackup && !targetParentId && opts.targetFolderName) {
+    targetParentId = await ensureNamedFolder(opts.targetFolderName);
+  }
+
+  let cancelled = false;
+  let paused = false;
+  activeUploadController = {
+    cancel: () => { cancelled = true; paused = false; },
+    togglePause: () => {
+      paused = !paused;
+      liveBackupState.paused = paused;
+      if (pauseBtn) pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+      if (liveBackupState.runId) {
+        apiRequest(`/backup-progress/runs/${liveBackupState.runId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: paused ? 'paused' : 'in_progress' }),
+        }).catch(() => {});
+      }
+      refreshLiveBackupDom();
+    },
+  };
+  if (pauseBtn) pauseBtn.textContent = 'Pause';
+
+  const totalBytes = queue.reduce((sum, f) => sum + (f.size || 0), 0);
+  let runRecord = null;
+  if (isManagedBackup) {
+    runRecord = await apiRequest('/backup-progress/runs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceName: deviceLabel,
+        targetFolder: targetFolderLabel,
+        totalFiles: queue.length,
+        totalBytes,
+      }),
+    }).catch(() => null);
+  }
+
+  // Pre-flight skip already backed-up files so interrupted iPhone Safari batches resume cleanly!
+  let existingSet = new Set();
+  if (skipExisting) {
+    try {
+      const checkRes = await apiRequest('/files/check-existing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(targetParentId ? { parentId: targetParentId } : {}),
+          items: queue.map((f) => ({ name: f.name, size: f.size })),
+        }),
+      });
+      existingSet = new Set(checkRes.results.filter((r) => r.exists).map((r) => r.name));
+    } catch {
+      // Proceed normally if check-existing fails
+    }
+  }
+
+  const startedMs = Date.now();
+  let completedFiles = 0;
+  let skippedDuplicates = 0;
+  let failedFiles = 0;
+  let uploadedBytes = 0;
+  const failedItems = [];
+  const failedFilesQueue = [];
+
+  liveBackupState = {
+    ...liveBackupState,
+    running: true,
+    paused: false,
+    runId: runRecord?.id || null,
+    deviceName: deviceLabel,
+    targetFolder: targetFolderLabel,
+    totalFiles: queue.length,
+    completedFiles: 0,
+    skippedDuplicates: 0,
+    failedFiles: 0,
+    totalBytes,
+    uploadedBytes: 0,
+    currentFileName: null,
+    currentFilePercent: 0,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    failedFilesQueue: [],
+    failedItems: [],
+  };
+  refreshLiveBackupDom();
+
+  const syncServerProgress = (statusOverride) => {
+    const elapsedSec = Math.max(0.25, (Date.now() - startedMs) / 1000);
+    const speed = uploadedBytes / elapsedSec;
+    const remainingBytes = Math.max(0, totalBytes - uploadedBytes);
+    const eta = speed > 0 ? remainingBytes / speed : null;
+    liveBackupState.completedFiles = completedFiles;
+    liveBackupState.skippedDuplicates = skippedDuplicates;
+    liveBackupState.failedFiles = failedFiles;
+    liveBackupState.uploadedBytes = uploadedBytes;
+    liveBackupState.speedBytesPerSec = speed;
+    liveBackupState.etaSeconds = eta;
+    liveBackupState.failedItems = failedItems;
+    liveBackupState.failedFilesQueue = failedFilesQueue;
+    refreshLiveBackupDom();
+
+    if (runRecord?.id) {
+      apiRequest(`/backup-progress/runs/${runRecord.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: statusOverride || (paused ? 'paused' : 'in_progress'),
+          completedFiles,
+          skippedDuplicates,
+          failedFiles,
+          uploadedBytes: Math.round(uploadedBytes),
+          currentFileName: liveBackupState.currentFileName,
+          currentFilePercent: liveBackupState.currentFilePercent,
+          speedBytesPerSec: Math.round(speed),
+          etaSeconds: eta !== null ? Math.round(eta) : null,
+          failedItems,
+        }),
+      }).catch(() => {});
+    }
+  };
+
+  try {
+    for (let i = 0; i < queue.length; i += 1) {
+      while (paused && !cancelled) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (cancelled) break;
+      const file = queue[i];
+
+      if (existingSet.has(file.name)) {
+        skippedDuplicates += 1;
+        uploadedBytes += file.size || 0;
+        const overallPct = totalBytes ? Math.min(100, Math.round((uploadedBytes / totalBytes) * 100)) : Math.round(((i + 1) / queue.length) * 100);
+        bar.style.width = `${overallPct}%`;
+        title.textContent = `Skipped duplicate (${i + 1}/${queue.length}): ${file.name}`;
+        detail.textContent = `${completedFiles} backed up · ${skippedDuplicates} skipped · ${failedFiles} failed`;
+        syncServerProgress();
+        continue;
+      }
+
+      liveBackupState.currentFileName = file.name;
+      liveBackupState.currentFilePercent = 0;
+      title.textContent = `Backing up ${i + 1} of ${queue.length}: ${file.name}`;
+      detail.textContent = `Preparing resumable upload (${formatBytes(file.size)})...`;
+      syncServerProgress();
+
+      try {
+        const session = await apiRequest(`/uploads${targetParentId ? `?parentId=${encodeURIComponent(targetParentId)}` : ''}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name, expectedSize: Math.max(1, file.size), mimeType: file.type || 'application/octet-stream' }),
+        });
+        activeUploadSessionId = session.id;
+
+        let offset = session.receivedSize;
+        const bytesBeforeFile = uploadedBytes;
+        while (offset < file.size) {
+          while (paused && !cancelled) {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          if (cancelled) {
+            await apiRequest(`/uploads/${session.id}`, { method: 'DELETE' }).catch(() => {});
+            break;
+          }
+          const end = Math.min(offset + chunkSize, file.size);
+          try {
+            await apiRequest(`/uploads/${session.id}/chunks`, {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'Content-Range': `bytes ${offset}-${end - 1}/${file.size}`,
+              },
+              body: file.slice(offset, end),
+            });
+            offset = end;
+          } catch (chunkErr) {
+            const status = await apiRequest(`/uploads/${session.id}`);
+            if (status.receivedSize === offset) throw chunkErr;
+            offset = status.receivedSize;
+          }
+          uploadedBytes = bytesBeforeFile + offset;
+          liveBackupState.currentFilePercent = Math.min(99, Math.round((offset / file.size) * 100));
+          const overallPct = totalBytes ? Math.min(99, Math.round((uploadedBytes / totalBytes) * 100)) : liveBackupState.currentFilePercent;
+          bar.style.width = `${overallPct}%`;
+          const speed = uploadedBytes / Math.max(0.25, (Date.now() - startedMs) / 1000);
+          detail.textContent = `${overallPct}% · ${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)} · ${formatBytes(speed)}/s · ${formatEta(speed > 0 ? (totalBytes - uploadedBytes) / speed : null)}`;
+          syncServerProgress();
+        }
+
+        if (!cancelled) {
+          await apiRequest(`/uploads/${session.id}/finalize`, { method: 'POST' });
+          completedFiles += 1;
+          liveBackupState.currentFilePercent = 100;
+          uploadedBytes = bytesBeforeFile + (file.size || 0);
+          bar.style.width = `${totalBytes ? Math.min(100, Math.round((uploadedBytes / totalBytes) * 100)) : 100}%`;
+          syncServerProgress();
+        }
+        activeUploadSessionId = null;
+      } catch (fileErr) {
+        const msg = fileErr instanceof Error ? fileErr.message : 'Upload failed';
+        if (msg.toLowerCase().includes('already exists')) {
+          skippedDuplicates += 1;
+          uploadedBytes += file.size || 0;
+        } else {
+          failedFiles += 1;
+          failedItems.push({ name: file.name, error: msg });
+          failedFilesQueue.push(file);
+        }
+        syncServerProgress();
+      }
+    }
+
+    const finalStatus = cancelled
+      ? 'cancelled'
+      : failedFiles > 0
+        ? 'completed_with_errors'
+        : 'completed';
+    liveBackupState.running = false;
+    liveBackupState.paused = false;
+    liveBackupState.currentFileName = null;
+    syncServerProgress(finalStatus);
+
+    if (cancelled) toast('Backup cancelled');
+    else if (failedFiles > 0) toast(`Backup finished: ${completedFiles} saved, ${skippedDuplicates} skipped, ${failedFiles} failed`, 'error');
+    else toast(`Backup complete: ${completedFiles} saved${skippedDuplicates ? `, ${skippedDuplicates} already backed up (skipped)` : ''}`, 'ok');
     await render();
   } catch (error) {
-    status.textContent = error.message;
+    liveBackupState.running = false;
+    syncServerProgress('failed');
+    toast(error.message, 'error');
   } finally {
-    event.target.value = '';
+    activeUploadController = null;
+    activeUploadSessionId = null;
+    setTimeout(() => { tray.hidden = true; }, 1600);
   }
 }
-async function render() { if (!token) return; setActive(); const current = page(); try { if (current === 'dashboard') return dashboard(); if (current === 'photos') return photos(); if (current === 'videos') return videos(); if (['files','music','docs','shared','favorites','trash'].includes(current)) return filesPage(current); return management(current); } catch (error) { document.querySelector('#dashboard-view').hidden = false; document.querySelector('#dashboard-view').innerHTML = `<p class="empty">${error.message}</p>`; } }
 
-document.querySelector('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); try { const session = await request('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: form.get('username'), password: form.get('password') }) }); token = session.accessToken; sessionStorage.setItem('mynas.accessToken', token); user = await request('/auth/me'); document.querySelector('#login-screen').classList.add('hidden'); document.querySelector('#profile-name').textContent = `${user.displayName} (${user.role === 'ADMIN' ? 'Admin' : 'User'})`; document.querySelector('#users-link').hidden = user.role !== 'ADMIN'; if (user.passwordSetupRequired) requirePasswordSetup(); else render(); } catch (error) { document.querySelector('#login-error').textContent = error.message; } });
-document.querySelector('#logout-button').addEventListener('click', async () => { try { await request('/auth/logout', { method: 'POST' }); } catch {} signOut(); }); document.querySelector('#menu-toggle').addEventListener('click', () => document.querySelector('#sidebar').classList.toggle('open')); document.querySelector('#refresh-button').addEventListener('click', render); window.addEventListener('hashchange', render); document.querySelector('#search-input').addEventListener('input', () => { if (['files','music','docs','shared'].includes(page())) render(); });
-document.querySelector('#user-form').addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); const role = form.get('role'); const body = { username: form.get('username'), displayName: form.get('displayName'), password: form.get('password'), role, ...(role === 'TEMPORARY_USER' && form.get('expiresAt') ? { expiresAt: new Date(form.get('expiresAt')).toISOString() } : {}) }; try { await request('/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); document.querySelector('#user-modal').close(); event.currentTarget.reset(); render(); } catch (error) { document.querySelector('#user-error').textContent = error.message; } });
-document.querySelector('#password-setup-form').addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); const password = String(form.get('password')); const confirmPassword = String(form.get('confirmPassword')); const error = document.querySelector('#password-setup-error'); if (password !== confirmPassword) { error.textContent = 'Passwords do not match.'; return; } try { await request('/auth/password/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) }); document.querySelector('#password-setup-modal').close(); signOut(); document.querySelector('#login-error').textContent = 'Password saved. Sign in with your new password.'; } catch (reason) { error.textContent = reason.message; } });
-if (token) request('/auth/me').then((currentUser) => { user = currentUser; document.querySelector('#login-screen').classList.add('hidden'); document.querySelector('#profile-name').textContent = `${user.displayName} (${user.role === 'ADMIN' ? 'Admin' : 'User'})`; document.querySelector('#users-link').hidden = user.role !== 'ADMIN'; if (user.passwordSetupRequired) requirePasswordSetup(); else render(); }).catch(signOut);
+function refreshLiveBackupDom() {
+  const box = $('#live-backup-progress-card');
+  if (!box) return;
+  const s = liveBackupState;
+  const doneCount = s.completedFiles + s.skippedDuplicates + s.failedFiles;
+  const pct = s.totalBytes
+    ? Math.min(100, Math.round((s.uploadedBytes / s.totalBytes) * 100))
+    : s.totalFiles
+      ? Math.min(100, Math.round((doneCount / s.totalFiles) * 100))
+      : 0;
+  const [pillCls, pillTxt] = s.running
+    ? (s.paused ? ['warn', 'Paused'] : ['info', 'Backing Up Live'])
+    : s.failedFiles > 0
+      ? ['warn', 'Completed with Errors']
+      : s.totalFiles > 0
+        ? ['ok', 'Completed ✓']
+        : ['muted', 'Idle'];
+
+  box.innerHTML = `
+    <div class="panel-head">
+      <div>
+        <h2>Live Backup Progress State — ${esc(s.deviceName)}</h2>
+        <p class="view-subtitle">Destination: <code>files/${esc(currentUser?.username || '')}/${esc(s.targetFolder)}/</code> · Resumable 8 MiB chunks + hardware fsync</p>
+      </div>
+      <span class="pill ${pillCls}">${pillTxt}</span>
+    </div>
+    ${s.totalFiles > 0 ? `
+    <div style="display:grid;gap:10px">
+      <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700">
+        <span>Overall: ${doneCount} / ${s.totalFiles} files (${pct}%)</span>
+        <span>${formatBytes(s.uploadedBytes)} / ${formatBytes(s.totalBytes)}</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill ${s.failedFiles > 0 ? 'warn' : ''}" style="width:${pct}%"></div></div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)">
+        <span>✓ Uploaded: <b>${s.completedFiles}</b></span>
+        <span>↷ Skipped duplicates: <b>${s.skippedDuplicates}</b></span>
+        <span>✕ Failed: <b>${s.failedFiles}</b></span>
+        ${s.running ? `<span>⚡ Speed: <b>${formatBytes(s.speedBytesPerSec)}/s</b></span><span>⏱ ${esc(formatEta(s.etaSeconds))}</span>` : ''}
+      </div>
+      ${s.currentFileName ? `
+      <div style="background:var(--canvas);padding:10px 12px;border-radius:8px;border:1px solid var(--line);display:grid;gap:6px">
+        <div style="display:flex;justify-content:space-between;font-size:12px"><span>Current file: <b>${esc(s.currentFileName)}</b></span><span>${s.currentFilePercent}%</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${s.currentFilePercent}%"></div></div>
+      </div>` : ''}
+      <div class="header-actions">
+        ${s.running ? `<button type="button" class="quiet-button sm" id="bp-pause-btn">${s.paused ? '▶ Resume' : '⏸ Pause'}</button><button type="button" class="danger-button sm" id="bp-cancel-btn">✕ Cancel</button>` : ''}
+        ${!s.running && s.failedFilesQueue.length ? `<button type="button" class="primary-button sm" id="bp-retry-btn">↻ Retry ${s.failedFilesQueue.length} Failed File(s)</button>` : ''}
+      </div>
+    </div>` : '<p class="empty-sm">No active backup in this browser tab. Pick photos/videos above to start backing up your iPhone, Android, or computer.</p>'}
+  `;
+  $('#bp-pause-btn', box)?.addEventListener('click', () => activeUploadController?.togglePause());
+  $('#bp-cancel-btn', box)?.addEventListener('click', () => activeUploadController?.cancel());
+  $('#bp-retry-btn', box)?.addEventListener('click', () => {
+    const retryQueue = [...liveBackupState.failedFilesQueue];
+    uploadFileList(retryQueue, {
+      managedBackup: true,
+      skipExisting: false,
+      targetFolderName: liveBackupState.targetFolder,
+      deviceName: liveBackupState.deviceName,
+    });
+  });
+}
+
+/* ---------------- TOPBAR & SIDEBAR TELEMETRY ---------------- */
+async function refreshShellTelemetry() {
+  try {
+    const [health, storage] = await Promise.all([apiRequest('/health'), apiRequest('/storage')]);
+    const pill = $('#nas-status-pill');
+    const txt = $('#nas-status-text');
+    pill.className = `nas-pill ${health.status === 'online' ? 'online' : 'degraded'}`;
+    txt.textContent = health.status === 'online' ? `${health.deviceName} · Online` : `${health.deviceName} · ${health.status}`;
+
+    const pct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
+    $('#mini-storage-pct').textContent = `${pct}%`;
+    const bar = $('#mini-storage-bar');
+    bar.style.width = `${pct}%`;
+    bar.className = `progress-fill ${pct > 90 ? 'danger' : pct > 75 ? 'warn' : ''}`;
+    $('#mini-storage-text').textContent = `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.totalBytes)} used`;
+  } catch {
+    $('#nas-status-pill').className = 'nas-pill offline';
+    $('#nas-status-text').textContent = 'Offline';
+  }
+
+  if (currentUser?.role === 'ADMIN') {
+    apiRequest('/notifications').then((items) => {
+      const badge = $('#notif-badge');
+      badge.hidden = !items.length;
+      badge.textContent = String(items.length);
+      $('#notifications-list').innerHTML = items.length
+        ? items.slice(0, 12).map((n) => `<div class="notif-item"><strong>${esc(n.title)}</strong><small>${esc(n.detail)} · ${formatDateTime(n.at)}</small></div>`).join('')
+        : '<p class="empty-sm">All clear — no active alerts.</p>';
+    }).catch(() => {});
+  }
+}
+
+/* ---------------- VIEW 1: DASHBOARD ---------------- */
+async function renderDashboard() {
+  showView('dashboard');
+  const root = $('#dashboard-view');
+  const [storage, health, files, members, recovery, cleanup, activeBackup] = await Promise.all([
+    apiRequest('/storage'),
+    apiRequest('/health'),
+    apiRequest('/files'),
+    apiRequest('/family/members').catch(() => []),
+    currentUser.role === 'ADMIN' ? apiRequest('/recovery/status').catch(() => null) : Promise.resolve(null),
+    apiRequest('/files/backup-cleanup-suggestions').catch(() => null),
+    apiRequest('/backup-progress/runs').catch(() => []),
+  ]);
+  const latestRun = activeBackup[0] || null;
+  allFilesCache = files;
+
+  const nonFolders = files.filter((f) => !f.isFolder);
+  const photos = nonFolders.filter((f) => f.type === 'image');
+  const videos = nonFolders.filter((f) => f.type === 'video');
+  const docs = nonFolders.filter((f) => f.type === 'document');
+  const usedPct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Welcome back, ${esc(currentUser.displayName)}</h1>
+        <p class="view-subtitle">${esc(health.deviceName)} · Zero lock-in: stored cleanly as <code>files/${esc(currentUser.username)}/...</code> readable on any PC or Mac.</p>
+      </div>
+      <div class="header-actions">
+        <a class="secondary-button" href="#backup">📱 Back Up iPhone / Phone</a>
+        <button type="button" class="quiet-button" id="dash-new-folder">+ New Folder</button>
+        <button type="button" class="primary-button" id="dash-upload">+ Upload Files</button>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <button type="button" class="stat-card" data-nav-go="#storage">
+        <div class="stat-top"><span class="stat-icon blue">▰</span><div><small>Total Storage</small><strong>${formatBytes(storage.usedBytes)}</strong></div></div>
+        <div class="progress-track"><div class="progress-fill ${usedPct > 90 ? 'danger' : usedPct > 75 ? 'warn' : ''}" style="width:${usedPct}%"></div></div>
+        <span class="stat-sub">${usedPct}% used · ${formatBytes(storage.availableBytes)} free of ${formatBytes(storage.totalBytes)}</span>
+      </button>
+      <button type="button" class="stat-card" data-nav-go="#photos">
+        <div class="stat-top"><span class="stat-icon green">▧</span><div><small>Photos</small><strong>${photos.length.toLocaleString()}</strong></div></div>
+        <span class="stat-sub">Open photo gallery &amp; timeline</span>
+      </button>
+      <button type="button" class="stat-card" data-nav-go="#videos">
+        <div class="stat-top"><span class="stat-icon red">▶</span><div><small>Videos</small><strong>${videos.length.toLocaleString()}</strong></div></div>
+        <span class="stat-sub">Adaptive 720p &amp; 4K streaming</span>
+      </button>
+      <button type="button" class="stat-card" data-nav-go="#docs">
+        <div class="stat-top"><span class="stat-icon orange">▤</span><div><small>Documents</small><strong>${docs.length.toLocaleString()}</strong></div></div>
+        <span class="stat-sub">PDFs, notes, sheets &amp; archives</span>
+      </button>
+      <button type="button" class="stat-card" data-nav-go="#users">
+        <div class="stat-top"><span class="stat-icon purple">♟</span><div><small>Family &amp; Guests</small><strong>${members.length}</strong></div></div>
+        <span class="stat-sub">${currentUser.role === 'ADMIN' ? 'Manage members &amp; quotas' : 'Active family accounts'}</span>
+      </button>
+    </div>
+
+    ${latestRun ? (() => {
+      const [cls, lbl] = formatRunStatus(latestRun.status);
+      const done = latestRun.completedFiles + latestRun.skippedDuplicates + latestRun.failedFiles;
+      const pct = latestRun.totalBytes ? Math.min(100, Math.round((latestRun.uploadedBytes / latestRun.totalBytes) * 100)) : (latestRun.totalFiles ? Math.round((done / latestRun.totalFiles) * 100) : 0);
+      return `<section class="panel" style="display:grid;gap:8px">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px">
+          <strong>📱 Latest Device Backup: ${esc(latestRun.deviceName)} → ${esc(latestRun.targetFolder)}</strong>
+          <div class="header-actions"><span class="pill ${cls}">${lbl} (${pct}%)</span><a class="quiet-button sm" href="#backup">Open Backup Progress →</a></div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <small style="color:var(--muted)">${latestRun.completedFiles} backed up · ${latestRun.skippedDuplicates} skipped duplicates · ${latestRun.failedFiles} failed · ${formatBytes(latestRun.uploadedBytes)} / ${formatBytes(latestRun.totalBytes)} · Updated ${formatDateTime(latestRun.updatedAt)}</small>
+      </section>`;
+    })() : ''}
+
+    ${cleanup ? `
+    <section class="panel cleanup-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Backed Up &amp; Free Up Space Suggestions</h2>
+          <p class="view-subtitle">SHA-256 verified files already safely stored on your Home NAS — clean up redundant copies or free phone space safely.</p>
+        </div>
+        ${cleanup.totalReclaimableOnNasBytes > 0 ? `<span class="pill info">${formatBytes(cleanup.totalReclaimableOnNasBytes)} reclaimable on NAS</span>` : '<span class="pill ok">Storage tidy ✓</span>'}
+      </div>
+      <div class="cleanup-grid">
+        <div class="cleanup-tile">
+          <div>
+            <strong>📱 Already Backed Up (Safe to Free on Phone)</strong>
+            <small style="margin-top:4px">${cleanup.verifiedBackedUpCount} photos/videos (${formatBytes(cleanup.totalVerifiedBackedUpBytes)}) are SHA-256 verified on your External HDD. Safe to delete local copies from your phone using <b>Free Up Phone Space</b> in the MyNAS Mobile App.</small>
+          </div>
+          <div><button type="button" class="secondary-button sm" id="review-backed-up-btn" ${cleanup.verifiedBackedUpCount ? '' : 'disabled'}>Review Verified Backups (${cleanup.verifiedBackedUpCount})</button></div>
+        </div>
+
+        <div class="cleanup-tile">
+          <div>
+            <strong>❐ Duplicate Backups on NAS</strong>
+            <small style="margin-top:4px">${cleanup.duplicateFileCount > 0 ? `${cleanup.duplicateFileCount} extra duplicate file${cleanup.duplicateFileCount === 1 ? '' : 's'} (${formatBytes(cleanup.duplicateReclaimableBytes)}) already have an identical SHA-256 copy saved.` : 'No duplicate files found — every stored file is unique.'}</small>
+          </div>
+          <div><button type="button" class="${cleanup.duplicateFileCount > 0 ? 'primary-button' : 'quiet-button'} sm" id="clean-dups-btn" ${cleanup.duplicateFileCount > 0 ? '' : 'disabled'}>${cleanup.duplicateFileCount > 0 ? `Delete ${cleanup.duplicateFileCount} Duplicate(s) & Free ${formatBytes(cleanup.duplicateReclaimableBytes)}` : 'No duplicates to delete'}</button></div>
+        </div>
+
+        <div class="cleanup-tile">
+          <div>
+            <strong>⌫ Trash Space Reclaimable</strong>
+            <small style="margin-top:4px">${cleanup.trashCount > 0 ? `${cleanup.trashCount} item${cleanup.trashCount === 1 ? '' : 's'} (${formatBytes(cleanup.trashReclaimableBytes)}) are waiting in Trash and still count toward quota.` : 'Trash is clean — 0 B waiting.'}</small>
+          </div>
+          <div><button type="button" class="${cleanup.trashCount > 0 ? 'danger-button' : 'quiet-button'} sm" id="dash-empty-trash-btn" ${cleanup.trashCount > 0 ? '' : 'disabled'}>${cleanup.trashCount > 0 ? `Empty Trash (${formatBytes(cleanup.trashReclaimableBytes)})` : 'Trash Empty'}</button></div>
+        </div>
+      </div>
+    </section>` : ''}
+
+    ${recovery ? `
+    <section class="panel" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+      <div>
+        <strong>Dual-Resident Disaster Recovery Metadata</strong>
+        <div class="view-subtitle">External HDD Mirror: <span class="pill ${recovery.mirrors.hdd.verified ? 'ok' : 'warn'}">${recovery.mirrors.hdd.verified ? 'Verified' : 'Needs Sync'}</span> &nbsp; Raspberry Pi Mirror: <span class="pill ${recovery.mirrors.piLocal.verified ? 'ok' : 'warn'}">${recovery.mirrors.piLocal.verified ? 'Verified' : 'Needs Sync'}</span></div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="quiet-button sm" id="dash-sync-meta">↻ Sync Both Mirrors</button>
+        <a class="secondary-button sm" href="#storage">Recovery Console →</a>
+      </div>
+    </section>` : ''}
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Recent Files</h2>
+        <a href="#files">View All Files →</a>
+      </div>
+      <div class="cards-grid" id="recent-files-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Photos Timeline</h2>
+        <div class="segmented" id="timeline-switcher">
+          <button type="button" class="${timelineMode === 'years' ? 'selected' : ''}" data-tmode="years">Years</button>
+          <button type="button" class="${timelineMode === 'months' ? 'selected' : ''}" data-tmode="months">Months</button>
+          <button type="button" class="${timelineMode === 'days' ? 'selected' : ''}" data-tmode="days">Days</button>
+        </div>
+      </div>
+      <div id="dash-timeline"></div>
+    </section>
+  `;
+
+  $$('[data-nav-go]', root).forEach((btn) => btn.addEventListener('click', () => { location.hash = btn.dataset.navGo; }));
+  $('#dash-upload', root).addEventListener('click', () => $('#global-upload-input').click());
+  $('#dash-new-folder', root).addEventListener('click', openNewFolderModal);
+  $('#review-backed-up-btn', root)?.addEventListener('click', () => {
+    openActionModal(
+      'SHA-256 Verified Backed-Up Files',
+      `<p class="form-copy" style="margin-bottom:10px">These files are safely verified on your External HDD. Local copies on your phone or laptop can be safely deleted to free space.</p>
+       <div class="management-list" style="max-height:360px;overflow:auto">
+        ${cleanup.mobileBackedUpFiles.map((f) => `<div class="management-row"><div class="management-row-main"><strong>${esc(f.name)}</strong><small>HDD Path: <code>files/${esc(f.relativePath)}</code> · ${formatBytes(f.size)} · SHA-256: <code>${esc(f.sha256.slice(0, 14))}…</code></small></div><span class="pill ok">Verified ✓</span></div>`).join('')}
+       </div>`,
+    );
+  });
+  $('#clean-dups-btn', root)?.addEventListener('click', () => {
+    openActionModal(
+      'Clean Up Duplicate Backups?',
+      `<p class="form-copy">Move <strong>${cleanup.duplicateFileCount} duplicate file(s)</strong> (${formatBytes(cleanup.duplicateReclaimableBytes)}) to Trash? Your original SHA-256 verified copy of each file will remain untouched.</p>
+       <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-cdup">Cancel</button><button type="button" class="primary-button" id="confirm-cdup">Move Duplicates to Trash</button></div>`,
+      (body, close) => {
+        $('#cancel-cdup', body).addEventListener('click', close);
+        $('#confirm-cdup', body).addEventListener('click', async () => {
+          try {
+            const out = await apiRequest('/files/cleanup-duplicates', { method: 'POST' });
+            close();
+            toast(`Cleaned ${out.movedToTrashCount} duplicate(s), moved ${formatBytes(out.reclaimedBytes)} to Trash`, 'ok');
+            renderDashboard();
+          } catch (err) { toast(err.message, 'error'); }
+        });
+      },
+    );
+  });
+  $('#dash-empty-trash-btn', root)?.addEventListener('click', () => {
+    openActionModal(
+      'Empty Trash Permanently?',
+      `<p class="form-copy">Permanently delete all <strong>${cleanup.trashCount} item(s)</strong> in Trash and free <strong>${formatBytes(cleanup.trashReclaimableBytes)}</strong>? This cannot be undone.</p>
+       <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-et">Cancel</button><button type="button" class="danger-button" id="confirm-et">Empty Trash</button></div>`,
+      (body, close) => {
+        $('#cancel-et', body).addEventListener('click', close);
+        $('#confirm-et', body).addEventListener('click', async () => {
+          try {
+            const out = await apiRequest('/trash', { method: 'DELETE' });
+            close();
+            toast(`Emptied Trash — freed ${formatBytes(out.reclaimedBytes)}`, 'ok');
+            renderDashboard();
+          } catch (err) { toast(err.message, 'error'); }
+        });
+      },
+    );
+  });
+  $('#dash-sync-meta', root)?.addEventListener('click', async () => {
+    try {
+      await apiRequest('/recovery/sync', { method: 'POST' });
+      toast('Metadata synced to both External HDD and Pi storage', 'ok');
+      renderDashboard();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  const recentGrid = $('#recent-files-grid', root);
+  const recent = [...nonFolders].sort((a, b) => String(b.modifiedAt).localeCompare(String(a.modifiedAt))).slice(0, 8);
+  renderFileCards(recentGrid, recent);
+
+  $$('#timeline-switcher button', root).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      timelineMode = btn.dataset.tmode;
+      renderTimeline($('#dash-timeline', root), photos);
+      $$('#timeline-switcher button', root).forEach((b) => b.classList.toggle('selected', b.dataset.tmode === timelineMode));
+    });
+  });
+  renderTimeline($('#dash-timeline', root), photos);
+}
+
+function renderTimeline(container, photos) {
+  if (!photos.length) {
+    container.innerHTML = '<p class="empty">Upload photos from your computer or mobile app to build your private timeline.</p>';
+    return;
+  }
+  const groups = new Map();
+  for (const photo of [...photos].sort((a, b) => String(b.modifiedAt).localeCompare(String(a.modifiedAt)))) {
+    const d = new Date(photo.modifiedAt);
+    const key = timelineMode === 'years'
+      ? String(d.getFullYear())
+      : timelineMode === 'days'
+        ? d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+        : d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(photo);
+  }
+  container.innerHTML = `<div class="timeline-groups">${[...groups.entries()].map(([label]) => `<div class="timeline-group"><h3>${esc(label)}</h3><div class="gallery-grid" data-tgroup="${esc(label)}"></div></div>`).join('')}</div>`;
+  for (const [label, items] of groups.entries()) {
+    const grid = $(`[data-tgroup="${CSS.escape(label)}"]`, container);
+    items.forEach((photo) => {
+      const tile = document.createElement('article');
+      tile.className = 'gallery-item';
+      tile.title = photo.name;
+      const thumbHolder = document.createElement('div');
+      thumbHolder.style.cssText = 'width:100%;height:100%;display:grid;place-items:center';
+      loadThumbInto(photo, thumbHolder);
+      const cap = document.createElement('div');
+      cap.className = 'gallery-caption';
+      cap.textContent = photo.name;
+      tile.append(thumbHolder, cap);
+      tile.addEventListener('click', () => openPreview(photo, photos));
+      grid.append(tile);
+    });
+  }
+}
+
+function renderFileCards(target, items) {
+  target.replaceChildren();
+  if (!items.length) {
+    target.innerHTML = '<p class="empty">No files here yet. Drag &amp; drop files or click Upload to get started.</p>';
+    return;
+  }
+  items.forEach((file) => {
+    const card = document.createElement('article');
+    card.className = 'file-card';
+    card.innerHTML = `
+      <div class="file-thumb"></div>
+      <div class="file-card-detail">
+        <div class="file-card-meta">
+          <strong title="${esc(file.name)}">${esc(file.name)}</strong>
+          <small>${file.isFolder ? 'Folder' : `${formatBytes(file.size)} · ${formatDate(file.modifiedAt)}`}</small>
+        </div>
+        <button type="button" class="icon-button" aria-label="Actions">⋮</button>
+      </div>`;
+    loadThumbInto(file, $('.file-thumb', card));
+    $('.file-thumb', card).addEventListener('click', () => openPreview(file));
+    $('.file-card-meta', card).addEventListener('click', () => openPreview(file));
+    $('.icon-button', card).addEventListener('click', () => openFileActionSheet(file));
+    target.append(card);
+  });
+}
+
+/* ---------------- VIEW 2: FILES / MUSIC / DOCS / SHARED / FAVORITES / TRASH ---------------- */
+async function renderFilesPage(kind) {
+  showView('files');
+  const root = $('#files-view');
+  const query = $('#search-input').value.trim();
+  const labels = { files: 'Files', music: 'Music', docs: 'Documents', shared: 'Shared with Me & Links', favorites: 'Favorites', trash: 'Trash' };
+  const label = labels[kind] || 'Files';
+
+  let data = [];
+  if (kind === 'favorites') {
+    data = await apiRequest('/favorites');
+  } else if (kind === 'trash') {
+    data = (await apiRequest('/trash')).map((item) => ({ ...item.file, trashedAt: item.trashedAt }));
+  } else if (kind === 'files' && !query) {
+    data = await apiRequest(`/folders${activeFolderId ? `?parentId=${encodeURIComponent(activeFolderId)}` : ''}`);
+  } else {
+    const typeFilter = kind === 'music' ? 'audio' : kind === 'docs' ? 'document' : '';
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (typeFilter) params.set('type', typeFilter);
+    data = await apiRequest(`/files${params.toString() ? `?${params}` : ''}`);
+    if (kind === 'shared') {
+      const received = await apiRequest('/family-shares/received');
+      const ownShared = data.filter((f) => f.shared);
+      data = [...ownShared, ...received.filter((f) => !ownShared.some((o) => o.id === f.id))];
+    }
+  }
+
+  if (query && (kind === 'favorites' || kind === 'trash')) {
+    const q = query.toLowerCase();
+    data = data.filter((f) => f.name.toLowerCase().includes(q));
+  }
+
+  data = sortItems(data);
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">${esc(label)}${query ? ` — Search: "${esc(query)}"` : ''}</h1>
+        <p class="view-subtitle">${data.length} item${data.length === 1 ? '' : 's'}</p>
+      </div>
+      <div class="header-actions">
+        ${kind !== 'trash' ? '<button type="button" class="quiet-button" id="page-new-folder">+ New Folder</button><button type="button" class="primary-button" id="page-upload">+ Upload</button>' : ''}
+      </div>
+    </div>
+
+    ${kind === 'music' ? `<section class="media-player-card" id="audio-player-box" style="margin-bottom:16px"><strong>Audio Player</strong><div id="audio-player-stage"><div class="media-placeholder" style="min-height:90px">Click any track below to stream directly from your NAS.</div></div></section>` : ''}
+
+    <section class="file-workspace" id="drop-zone">
+      <div class="file-toolbar">
+        ${kind === 'files' && !query ? `<button type="button" class="quiet-button sm" id="folder-back" ${activeFolderId ? '' : 'disabled'}>← Back</button>` : ''}
+        <div class="breadcrumb" id="breadcrumb">
+          <button type="button" data-crumb="-1">MyNAS</button>
+          <span>/</span>
+          <span>${esc(label)}</span>
+          ${kind === 'files' && !query ? folderHistory.map((item, idx) => `<span>/</span><button type="button" data-crumb="${idx}">${esc(item.name)}</button>`).join('') : ''}
+        </div>
+        <select id="sort-select" class="quiet-button sm" aria-label="Sort files">
+          <option value="modified" ${filesSortBy === 'modified' ? 'selected' : ''}>Newest first</option>
+          <option value="name" ${filesSortBy === 'name' ? 'selected' : ''}>Name A–Z</option>
+          <option value="size" ${filesSortBy === 'size' ? 'selected' : ''}>Largest first</option>
+        </select>
+        ${kind !== 'trash' ? `
+        <div class="segmented">
+          <button type="button" class="${filesViewMode === 'list' ? 'selected' : ''}" data-fview="list">List</button>
+          <button type="button" class="${filesViewMode === 'grid' ? 'selected' : ''}" data-fview="grid">Grid</button>
+        </div>` : ''}
+      </div>
+      <div id="files-body"></div>
+    </section>
+  `;
+
+  $('#page-upload', root)?.addEventListener('click', () => $('#global-upload-input').click());
+  $('#page-new-folder', root)?.addEventListener('click', openNewFolderModal);
+  $('#folder-back', root)?.addEventListener('click', () => {
+    folderHistory.pop();
+    activeFolderId = folderHistory.at(-1)?.id ?? null;
+    renderFilesPage('files');
+  });
+  $$('[data-crumb]', root).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.crumb);
+      if (idx < 0) {
+        folderHistory.length = 0;
+        activeFolderId = null;
+      } else {
+        folderHistory.splice(idx + 1);
+        activeFolderId = folderHistory[idx]?.id ?? null;
+      }
+      renderFilesPage('files');
+    });
+  });
+  $('#sort-select', root).addEventListener('change', (e) => {
+    filesSortBy = e.target.value;
+    renderFilesPage(kind);
+  });
+  $$('[data-fview]', root).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      filesViewMode = btn.dataset.fview;
+      localStorage.setItem('mynas.filesView', filesViewMode);
+      renderFilesPage(kind);
+    });
+  });
+
+  // Drag & drop upload support
+  const dz = $('#drop-zone', root);
+  if (kind !== 'trash') {
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag-over'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('drag-over');
+      if (e.dataTransfer?.files?.length) uploadFileList(e.dataTransfer.files);
+    });
+  }
+
+  const body = $('#files-body', root);
+  if (!data.length) {
+    body.innerHTML = `<p class="empty">${kind === 'trash' ? 'Trash is empty.' : 'No items to display. Drop files here or click Upload.'}</p>`;
+    return;
+  }
+
+  if (filesViewMode === 'grid' && kind !== 'trash') {
+    body.innerHTML = '<div class="cards-grid" style="padding:16px" id="files-grid-wrap"></div>';
+    renderFileCards($('#files-grid-wrap', body), data);
+    return;
+  }
+
+  body.innerHTML = `
+    <div class="file-table-head">
+      <span></span>
+      <span>Name</span>
+      <span class="col-hide-sm">Type</span>
+      <span class="col-hide-sm">Size</span>
+      <span class="col-hide-sm">${kind === 'trash' ? 'Deleted' : 'Modified'}</span>
+      <span style="text-align:right">Actions</span>
+    </div>
+    <div id="file-rows"></div>
+  `;
+  const rows = $('#file-rows', body);
+  data.forEach((file) => {
+    const row = document.createElement('article');
+    row.className = 'file-row';
+    const icon = file.isFolder ? TYPE_ICON.folder : (TYPE_ICON[file.type] || '▢');
+    const typeName = file.isFolder ? 'Folder' : (TYPE_LABEL[file.type] || 'File');
+    row.innerHTML = `
+      <span class="row-type-badge">${icon}</span>
+      <button type="button" class="row-name-btn" title="${esc(file.name)}">${esc(file.name)}</button>
+      <span class="row-cell col-hide-sm">${esc(typeName)}</span>
+      <span class="row-cell col-hide-sm">${file.isFolder ? '—' : formatBytes(file.size)}</span>
+      <span class="row-cell col-hide-sm">${formatDate(kind === 'trash' ? file.trashedAt : file.modifiedAt)}</span>
+      <div class="row-actions-group"></div>
+    `;
+
+    const nameBtn = $('.row-name-btn', row);
+    const actionsWrap = $('.row-actions-group', row);
+
+    if (kind === 'trash') {
+      const restoreBtn = document.createElement('button');
+      restoreBtn.type = 'button';
+      restoreBtn.className = 'quiet-button sm';
+      restoreBtn.textContent = '↶ Restore';
+      restoreBtn.addEventListener('click', async () => {
+        try {
+          await apiRequest(`/trash/${file.id}/restore`, { method: 'POST' });
+          toast(`Restored "${file.name}"`, 'ok');
+          renderFilesPage('trash');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'danger-button sm';
+      delBtn.textContent = 'Delete Forever';
+      delBtn.addEventListener('click', () => {
+        openActionModal(
+          'Permanently delete?',
+          `<p class="form-copy">Permanently delete <strong>${esc(file.name)}</strong>? This cannot be undone.</p>
+           <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-pdel">Cancel</button><button type="button" class="danger-button" id="confirm-pdel">Delete Permanently</button></div>`,
+          (mBody, close) => {
+            $('#cancel-pdel', mBody).addEventListener('click', close);
+            $('#confirm-pdel', mBody).addEventListener('click', async () => {
+              try {
+                await apiRequest(`/trash/${file.id}`, { method: 'DELETE' });
+                close();
+                toast('Deleted permanently', 'ok');
+                renderFilesPage('trash');
+              } catch (err) {
+                toast(err.message, 'error');
+              }
+            });
+          },
+        );
+      });
+
+      actionsWrap.append(restoreBtn, delBtn);
+    } else {
+      nameBtn.addEventListener('click', () => {
+        if (kind === 'music' && file.type === 'audio') playAudioTrack(file, $('#audio-player-stage', root));
+        else openPreview(file);
+      });
+      if (kind === 'favorites') {
+        const unfav = document.createElement('button');
+        unfav.type = 'button';
+        unfav.className = 'quiet-button sm';
+        unfav.textContent = '★ Remove';
+        unfav.addEventListener('click', async () => {
+          await apiRequest(`/files/${file.id}/favorite`, { method: 'DELETE' });
+          toast('Removed from Favorites');
+          renderFilesPage('favorites');
+        });
+        actionsWrap.append(unfav);
+      }
+      const menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.className = 'quiet-button sm';
+      menuBtn.textContent = 'Actions ⋮';
+      menuBtn.addEventListener('click', () => openFileActionSheet(file));
+      actionsWrap.append(menuBtn);
+    }
+
+    rows.append(row);
+  });
+}
+
+async function playAudioTrack(file, stage) {
+  try {
+    const ticket = await apiRequest(`/files/${file.id}/stream-ticket`, { method: 'POST' });
+    stage.innerHTML = `<div style="display:grid;gap:8px"><span>Now playing: <strong>${esc(file.name)}</strong></span><audio controls autoplay src="${esc(ticket.streamUrl)}"></audio></div>`;
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function sortItems(items) {
+  return [...items].sort((a, b) => {
+    if (Boolean(a.isFolder) !== Boolean(b.isFolder)) return a.isFolder ? -1 : 1;
+    if (filesSortBy === 'name') return a.name.localeCompare(b.name);
+    if (filesSortBy === 'size') return (b.size || 0) - (a.size || 0);
+    return String(b.modifiedAt || '').localeCompare(String(a.modifiedAt || ''));
+  });
+}
+
+/* ---------------- VIEW 3: PHOTOS GALLERY ---------------- */
+async function renderPhotos() {
+  showView('photos');
+  const root = $('#photos-view');
+  const query = $('#search-input').value.trim();
+  const params = new URLSearchParams({ type: 'image' });
+  if (query) params.set('q', query);
+  const images = await apiRequest(`/files?${params}`);
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Photos</h1>
+        <p class="view-subtitle">${images.length} photo${images.length === 1 ? '' : 's'} stored privately on your NAS</p>
+      </div>
+      <div class="header-actions">
+        <div class="segmented" id="photo-tmode">
+          <button type="button" class="${timelineMode === 'months' ? 'selected' : ''}" data-tmode="months">By Month</button>
+          <button type="button" class="${timelineMode === 'days' ? 'selected' : ''}" data-tmode="days">By Day</button>
+          <button type="button" class="${timelineMode === 'years' ? 'selected' : ''}" data-tmode="years">By Year</button>
+        </div>
+        <button type="button" class="primary-button" id="photos-upload">+ Upload Photos</button>
+      </div>
+    </div>
+    <section class="panel" id="photos-timeline-wrap"></section>
+  `;
+
+  $('#photos-upload', root).addEventListener('click', () => $('#global-upload-input').click());
+  $$('#photo-tmode button', root).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      timelineMode = btn.dataset.tmode;
+      renderTimeline($('#photos-timeline-wrap', root), images);
+      $$('#photo-tmode button', root).forEach((b) => b.classList.toggle('selected', b.dataset.tmode === timelineMode));
+    });
+  });
+  renderTimeline($('#photos-timeline-wrap', root), images);
+}
+
+/* ---------------- VIEW 4: VIDEOS STREAMING ---------------- */
+async function renderVideos() {
+  showView('videos');
+  const root = $('#videos-view');
+  const query = $('#search-input').value.trim();
+  const params = new URLSearchParams({ type: 'video' });
+  if (query) params.set('q', query);
+  const videos = await apiRequest(`/files?${params}`);
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Videos</h1>
+        <p class="view-subtitle">${videos.length} video${videos.length === 1 ? '' : 's'} · Byte-range HTTP streaming</p>
+      </div>
+      <button type="button" class="primary-button" id="videos-upload">+ Upload Video</button>
+    </div>
+
+    <section class="media-player-card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px">
+        <strong id="video-now-playing">${videos.length ? 'Select a video below to play' : 'No videos uploaded yet'}</strong>
+        <div class="header-actions" id="video-quality-bar" hidden>
+          <span class="pill info" id="video-transcode-badge">Adaptive Stream</span>
+          <button type="button" class="quiet-button sm" id="vq-720">720p Mobile (4G/5G)</button>
+          <button type="button" class="quiet-button sm" id="vq-orig">Original 4K</button>
+        </div>
+      </div>
+      <div id="video-stage">
+        <div class="media-placeholder">
+          ${videos.length ? 'Click any video in your library below to start streaming directly from your Raspberry Pi NAS.' : 'Upload an MP4, MOV, or WebM video to stream it here.'}
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Video Library</h2></div>
+      <div class="cards-grid" id="video-library-grid"></div>
+    </section>
+  `;
+
+  $('#videos-upload', root).addEventListener('click', () => $('#global-upload-input').click());
+  const grid = $('#video-library-grid', root);
+  if (!videos.length) {
+    grid.innerHTML = '<p class="empty">No videos yet.</p>';
+    return;
+  }
+  videos.forEach((video) => {
+    const card = document.createElement('article');
+    card.className = 'file-card';
+    card.innerHTML = `
+      <div class="file-thumb"><span>▶</span></div>
+      <div class="file-card-detail">
+        <div class="file-card-meta">
+          <strong title="${esc(video.name)}">${esc(video.name)}</strong>
+          <small>${formatBytes(video.size)} · ${formatDate(video.modifiedAt)}</small>
+        </div>
+        <button type="button" class="icon-button" aria-label="Actions">⋮</button>
+      </div>`;
+    loadThumbInto(video, $('.file-thumb', card));
+    const play = async () => {
+      try {
+        const ticket = await apiRequest(`/files/${video.id}/stream-ticket`, { method: 'POST' });
+        $('#video-now-playing', root).textContent = `Playing: ${video.name}`;
+        const qBar = $('#video-quality-bar', root);
+        qBar.hidden = false;
+        $('#video-transcode-badge', root).textContent = ticket.transcodeReady ? '720p Faststart Ready' : 'Original Stream';
+        $('#vq-720', root).disabled = !ticket.transcodeReady;
+        $('#video-stage', root).innerHTML = `<video id="main-vid-el" controls autoplay playsinline src="${esc(ticket.transcodeReady ? ticket.stream720pUrl : ticket.streamOriginalUrl)}"></video>`;
+        const el = $('#main-vid-el', root);
+        $('#vq-720', root).onclick = () => { const t = el.currentTime; el.src = ticket.stream720pUrl; el.currentTime = t; el.play().catch(() => {}); toast('Switched to 720p Mobile Saver'); };
+        $('#vq-orig', root).onclick = () => { const t = el.currentTime; el.src = ticket.streamOriginalUrl; el.currentTime = t; el.play().catch(() => {}); toast('Switched to Original Quality'); };
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+    $('.file-thumb', card).addEventListener('click', play);
+    $('.file-card-meta', card).addEventListener('click', play);
+    $('.icon-button', card).addEventListener('click', () => openFileActionSheet(video));
+    grid.append(card);
+  });
+}
+
+/* ---------------- VIEW 5: USERS & DELEGATED TEMPORARY GUESTS ---------------- */
+async function renderUsersPage() {
+  showView('management');
+  const root = $('#management-view');
+  const isAdmin = currentUser.role === 'ADMIN';
+  const canCreateTemp = isAdmin || (currentUser.role === 'FAMILY_USER' && currentUser.permissions?.canCreateTempUsers);
+
+  if (!isAdmin && !canCreateTemp) {
+    root.innerHTML = `<h1 class="view-title">Users</h1><section class="management-card"><p class="empty">Ask your family administrator to enable delegated temporary-user permissions for your account.</p></section>`;
+    return;
+  }
+
+  if (isAdmin) {
+    const [summary, allUsers] = await Promise.all([
+      apiRequest('/family/storage/summary'),
+      apiRequest('/users'),
+    ]);
+    const fullById = new Map(allUsers.map((u) => [u.id, u]));
+
+    root.innerHTML = `
+      <div class="view-header">
+        <div>
+          <h1 class="view-title">Family Users &amp; Temporary Guests</h1>
+          <p class="view-subtitle">Total storage capacity: ${formatBytes(summary.totalBytes)} · Each member has isolated private storage.</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="quiet-button" id="allocate-equal-btn">Auto-allocate equally</button>
+          <button type="button" class="primary-button" id="open-add-user-btn">+ Add User / Guest</button>
+        </div>
+      </div>
+
+      <section class="management-card">
+        <div class="user-list">
+          ${summary.users.map(({ user: member, usage }) => {
+            const full = fullById.get(member.id) || member;
+            const roleLabel = member.role === 'ADMIN' ? 'Admin' : member.role === 'TEMPORARY_USER' ? 'Temporary Guest' : 'Permanent Member';
+            const isExpired = member.expiresAt && new Date(member.expiresAt).getTime() <= Date.now();
+            const statusClass = !member.enabled ? 'danger' : isExpired ? 'warn' : 'ok';
+            const statusText = !member.enabled ? 'Suspended' : isExpired ? 'Expired' : 'Active';
+            const contact = [full.maskedEmail, full.maskedPhone].filter(Boolean).join(' · ');
+            const creatorInfo = full.createdByUsername ? `Created by @${full.createdByUsername}` : '';
+            const quotaPct = usage.quotaBytes ? Math.min(100, Math.round((usage.usedBytes / usage.quotaBytes) * 100)) : 0;
+
+            return `
+            <article class="user-item">
+              <div class="user-item-meta">
+                <strong>${esc(member.displayName)} <span class="pill info" style="margin-left:4px">${esc(roleLabel)}</span></strong>
+                <small>@${esc(member.username)}${contact ? ` · ${esc(contact)}` : ''}</small>
+                ${creatorInfo ? `<small>${esc(creatorInfo)}</small>` : ''}
+                ${member.expiresAt ? `<small>Expires: ${formatDateTime(member.expiresAt)}</small>` : ''}
+              </div>
+              <div>
+                <div style="font-size:12px;font-weight:600">${usage.quotaBytes === null ? `${formatBytes(usage.usedBytes)} used (Unlimited)` : `${formatBytes(usage.usedBytes)} / ${formatBytes(usage.quotaBytes)}`}</div>
+                ${usage.quotaBytes !== null ? `<div class="progress-track" style="margin-top:5px"><div class="progress-fill ${quotaPct > 90 ? 'danger' : quotaPct > 75 ? 'warn' : ''}" style="width:${quotaPct}%"></div></div>` : ''}
+                ${member.role === 'FAMILY_USER' ? `<small style="color:var(--muted)">Delegated temp-users: ${full.permissions?.canCreateTempUsers ? 'Allowed' : 'Disabled'}</small>` : ''}
+              </div>
+              <span class="pill ${statusClass}">${statusText}</span>
+              <div class="user-item-actions">
+                <button type="button" class="quiet-button sm" data-quota="${esc(member.id)}">Quota</button>
+                ${member.role === 'FAMILY_USER' ? `<button type="button" class="quiet-button sm" data-perms="${esc(member.id)}">Permissions</button>` : ''}
+                ${member.role === 'TEMPORARY_USER' ? `<button type="button" class="quiet-button sm" data-extend="${esc(member.id)}">Extend</button>` : ''}
+                <button type="button" class="quiet-button sm" data-reset="${esc(member.id)}">Reset Password</button>
+                <button type="button" class="${member.enabled ? 'danger-button' : 'secondary-button'} sm" data-toggle="${esc(member.id)}" data-enabled="${member.enabled}">${member.enabled ? 'Suspend' : 'Enable'}</button>
+              </div>
+            </article>`;
+          }).join('')}
+        </div>
+      </section>
+    `;
+
+    $('#open-add-user-btn', root).addEventListener('click', () => openCreateUserDialog(false));
+    $('#allocate-equal-btn', root).addEventListener('click', async () => {
+      try {
+        await apiRequest('/family/storage/allocate-equal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        toast('Equal storage quotas allocated across active permanent members', 'ok');
+        renderUsersPage();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $$('[data-quota]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const entry = summary.users.find((u) => u.user.id === btn.dataset.quota);
+        const currentGb = entry?.usage?.quotaBytes != null ? Math.floor(entry.usage.quotaBytes / 1e9) : '';
+        openActionModal(
+          `Set Storage Quota — ${entry?.user.displayName || ''}`,
+          `<form id="quota-form"><label>Quota limit (GB)<input type="number" name="gb" min="0" step="1" value="${currentGb}" required /></label><p class="form-error" id="q-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-q">Cancel</button><button type="submit" class="primary-button">Save Quota</button></div></form>`,
+          (body, close) => {
+            $('#cancel-q', body).addEventListener('click', close);
+            $('#quota-form', body).addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const gb = Number(new FormData(e.currentTarget).get('gb'));
+              try {
+                await apiRequest(`/family/storage/users/${btn.dataset.quota}/quota`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ limitBytes: gb * 1e9 }),
+                });
+                close();
+                toast('Quota updated', 'ok');
+                renderUsersPage();
+              } catch (err) {
+                $('#q-err', body).textContent = err.message;
+              }
+            });
+          },
+        );
+      });
+    });
+
+    $$('[data-perms]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = fullById.get(btn.dataset.perms);
+        openActionModal(
+          `Delegated Permissions — ${target.displayName}`,
+          `<form id="dperm-form">
+            <fieldset class="checkbox-group">
+              <legend>Capabilities</legend>
+              <label class="checkbox-inline"><input type="checkbox" name="canCreateTempUsers" ${target.permissions?.canCreateTempUsers ? 'checked' : ''} /> Can create temporary guest users</label>
+              <label class="checkbox-inline"><input type="checkbox" name="canManageOwnTempUsers" ${target.permissions?.canManageOwnTempUsers !== false ? 'checked' : ''} /> Can extend/revoke own temporary users</label>
+              <label class="checkbox-inline"><input type="checkbox" name="canCreateShares" ${target.permissions?.canCreateShares !== false ? 'checked' : ''} /> Can create share links</label>
+            </fieldset>
+            <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-dp">Cancel</button><button type="submit" class="primary-button">Save</button></div>
+          </form>`,
+          (body, close) => {
+            $('#cancel-dp', body).addEventListener('click', close);
+            $('#dperm-form', body).addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              await apiRequest(`/users/${target.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  permissions: {
+                    canCreateTempUsers: fd.get('canCreateTempUsers') === 'on',
+                    canManageOwnTempUsers: fd.get('canManageOwnTempUsers') === 'on',
+                    canCreateShares: fd.get('canCreateShares') === 'on',
+                  },
+                }),
+              });
+              close();
+              toast('Member permissions updated', 'ok');
+              renderUsersPage();
+            });
+          },
+        );
+      });
+    });
+
+    $$('[data-extend]', root).forEach((btn) => btn.addEventListener('click', () => openExtendTempModal(btn.dataset.extend)));
+
+    $$('[data-reset]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openActionModal(
+          'Admin Password Reset',
+          `<form id="areset-form"><p class="form-copy">Set a temporary password (min 12 chars). Active sessions are revoked and the user must choose a new personal password on next login.</p><label>Temporary password<input type="password" name="temporaryPassword" minlength="12" required /></label><p class="form-error" id="ar-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ar">Cancel</button><button type="submit" class="primary-button">Reset Password</button></div></form>`,
+          (body, close) => {
+            $('#cancel-ar', body).addEventListener('click', close);
+            $('#areset-form', body).addEventListener('submit', async (e) => {
+              e.preventDefault();
+              try {
+                await apiRequest(`/users/${btn.dataset.reset}/reset-password`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ temporaryPassword: new FormData(e.currentTarget).get('temporaryPassword') }),
+                });
+                close();
+                toast('Temporary password set & active sessions revoked', 'ok');
+              } catch (err) {
+                $('#ar-err', body).textContent = err.message;
+              }
+            });
+          },
+        );
+      });
+    });
+
+    $$('[data-toggle]', root).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const op = btn.dataset.enabled === 'true' ? 'disable' : 'enable';
+        try {
+          await apiRequest(`/users/${btn.dataset.toggle}/${op}`, { method: 'POST' });
+          toast(op === 'disable' ? 'Account suspended' : 'Account enabled', 'ok');
+          renderUsersPage();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+    return;
+  }
+
+  // Delegated Permanent Family User view (manages own temporary guests only!)
+  const managed = await apiRequest('/users/managed');
+  root.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">My Temporary Guest Users</h1>
+        <p class="view-subtitle">Create time-limited guest accounts and share specific folders with them.</p>
+      </div>
+      <button type="button" class="primary-button" id="open-add-temp-btn">+ Create Temporary Guest</button>
+    </div>
+    <section class="management-card">
+      <div class="user-list">
+        ${managed.length ? managed.map((guest) => {
+          const expired = guest.expiresAt && new Date(guest.expiresAt).getTime() <= Date.now();
+          const stClass = !guest.enabled ? 'danger' : expired ? 'warn' : 'ok';
+          const stLabel = !guest.enabled ? 'Revoked' : expired ? 'Expired' : 'Active';
+          return `<article class="user-item">
+            <div class="user-item-meta"><strong>${esc(guest.displayName)}</strong><small>@${esc(guest.username)} · Expires ${formatDateTime(guest.expiresAt)}</small></div>
+            <div><small>Created by you</small></div>
+            <span class="pill ${stClass}">${stLabel}</span>
+            <div class="user-item-actions">
+              <button type="button" class="quiet-button sm" data-extend="${esc(guest.id)}">Extend Access</button>
+              ${guest.enabled ? `<button type="button" class="danger-button sm" data-revoke-temp="${esc(guest.id)}">Revoke</button>` : ''}
+            </div>
+          </article>`;
+        }).join('') : '<p class="empty">You have not created any temporary guest accounts yet.</p>'}
+      </div>
+    </section>
+  `;
+  $('#open-add-temp-btn', root).addEventListener('click', () => openCreateUserDialog(true));
+  $$('[data-extend]', root).forEach((btn) => btn.addEventListener('click', () => openExtendTempModal(btn.dataset.extend)));
+  $$('[data-revoke-temp]', root).forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await apiRequest(`/users/${btn.dataset.revokeTemp}/revoke`, { method: 'POST' });
+        toast('Temporary guest access revoked', 'ok');
+        renderUsersPage();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  });
+}
+
+function openCreateUserDialog(tempOnly) {
+  const modal = $('#user-modal');
+  const form = $('#user-form');
+  form.reset();
+  $('#user-error').textContent = '';
+  $('#user-modal-title').textContent = tempOnly ? 'Create Temporary Guest User' : 'Add Family or Guest User';
+  $('#user-role-wrap').hidden = tempOnly;
+  $('#user-role-select').value = tempOnly ? 'TEMPORARY_USER' : 'FAMILY_USER';
+  updateUserModalFields();
+  modal.dataset.tempOnly = tempOnly ? 'true' : 'false';
+  modal.showModal();
+}
+
+function updateUserModalFields() {
+  const role = $('#user-role-select').value;
+  $('#user-expiry-wrap').hidden = role !== 'TEMPORARY_USER';
+  $('#user-expiry-input').required = role === 'TEMPORARY_USER';
+  $('#user-perms-wrap').hidden = role !== 'FAMILY_USER';
+}
+
+function openExtendTempModal(userId) {
+  const defaultNextWeek = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16);
+  openActionModal(
+    'Extend Temporary Access',
+    `<form id="ext-form"><label>New expiry date &amp; time<input type="datetime-local" name="expiresAt" value="${defaultNextWeek}" required /></label><p class="form-error" id="ext-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ext">Cancel</button><button type="submit" class="primary-button">Extend</button></div></form>`,
+    (body, close) => {
+      $('#cancel-ext', body).addEventListener('click', close);
+      $('#ext-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await apiRequest(`/users/${userId}/extend`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expiresAt: new Date(new FormData(e.currentTarget).get('expiresAt')).toISOString() }),
+          });
+          close();
+          toast('Temporary access extended', 'ok');
+          renderUsersPage();
+        } catch (err) {
+          $('#ext-err', body).textContent = err.message;
+        }
+      });
+    },
+  );
+}
+
+/* ---------------- VIEW 6: SHARE LINKS, AUDIT, SECURITY, STORAGE & RECOVERY, HEALTH, SETTINGS ---------------- */
+async function renderManagement(kind) {
+  if (kind === 'users') return renderUsersPage();
+  showView('management');
+  const root = $('#management-view');
+
+  if (kind === 'backup') {
+    const runs = await apiRequest('/backup-progress/runs').catch(() => []);
+    root.innerHTML = `
+      <div class="view-header">
+        <div>
+          <h1 class="view-title">iPhone / Phone Backup &amp; Live Progress</h1>
+          <p class="view-subtitle">Back up photos &amp; videos directly from iPhone Safari, Android, or PC with live progress, speed, ETA, pause/resume, and automatic duplicate skipping.</p>
+        </div>
+      </div>
+
+      <section class="management-card">
+        <h2>Start New Device Backup</h2>
+        <div class="two-col">
+          <label>Device label<input id="bp-device-name" value="${esc(liveBackupState.deviceName)}" /></label>
+          <label>Destination folder on HDD<input id="bp-target-folder" value="${esc(liveBackupState.targetFolder)}" /></label>
+        </div>
+        <label class="checkbox-inline"><input type="checkbox" id="bp-skip-existing" checked /> Automatically skip files already backed up on NAS (safe resume if iPhone screen locks)</label>
+        <div class="header-actions">
+          <button type="button" class="primary-button" id="bp-pick-media">📱 Select iPhone / Phone Photos &amp; Videos</button>
+          <button type="button" class="quiet-button" id="bp-pick-any">📁 Select Any Files</button>
+          <input id="bp-media-input" type="file" accept="image/*,video/*" multiple hidden />
+          <input id="bp-any-input" type="file" multiple hidden />
+        </div>
+      </section>
+
+      <section class="panel" id="live-backup-progress-card"></section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Cross-Device Backup Progress History</h2><button type="button" class="quiet-button sm" id="bp-refresh-runs">↻ Refresh Status</button></div>
+        <div class="management-list" id="bp-history-list">
+          ${runs.length ? runs.map((r) => {
+            const [cls, lbl] = formatRunStatus(r.status);
+            const pct = r.totalBytes ? Math.min(100, Math.round((r.uploadedBytes / r.totalBytes) * 100)) : 100;
+            return `<div class="management-row">
+              <div class="management-row-main">
+                <strong>${esc(r.deviceName)} → <code>${esc(r.targetFolder)}</code> <span class="pill ${cls}">${lbl} (${pct}%)</span></strong>
+                <small>${r.completedFiles}/${r.totalFiles} backed up · ${r.skippedDuplicates} skipped · ${r.failedFiles} failed · ${formatBytes(r.uploadedBytes)} / ${formatBytes(r.totalBytes)}${r.currentFileName ? ` · Active: ${esc(r.currentFileName)} (${r.currentFilePercent}%)` : ''}</small>
+                <small>Started ${formatDateTime(r.startedAt)}${r.finishedAt ? ` · Finished ${formatDateTime(r.finishedAt)}` : ''}</small>
+              </div>
+            </div>`;
+          }).join('') : '<p class="empty-sm">No device backup runs recorded yet.</p>'}
+        </div>
+      </section>
+    `;
+
+    refreshLiveBackupDom();
+    const kickOff = (filesSelected) => {
+      const deviceName = $('#bp-device-name', root).value.trim() || liveBackupState.deviceName;
+      const targetFolderName = $('#bp-target-folder', root).value.trim() || 'iPhone Backup';
+      const skipExisting = $('#bp-skip-existing', root).checked;
+      uploadFileList(filesSelected, { managedBackup: true, deviceName, targetFolderName, skipExisting });
+    };
+    $('#bp-pick-media', root).addEventListener('click', () => $('#bp-media-input', root).click());
+    $('#bp-pick-any', root).addEventListener('click', () => $('#bp-any-input', root).click());
+    $('#bp-media-input', root).addEventListener('change', (e) => { kickOff(e.target.files); e.target.value = ''; });
+    $('#bp-any-input', root).addEventListener('change', (e) => { kickOff(e.target.files); e.target.value = ''; });
+    $('#bp-refresh-runs', root).addEventListener('click', () => renderManagement('backup'));
+
+    // Auto-poll cross-device runs if another device (e.g. iPhone) is currently backing up
+    if (backupPollTimer) clearInterval(backupPollTimer);
+    if (runs.some((r) => r.status === 'in_progress' || r.status === 'paused') && !liveBackupState.running) {
+      backupPollTimer = setInterval(() => {
+        if (currentPage() === 'backup') renderManagement('backup');
+        else { clearInterval(backupPollTimer); backupPollTimer = null; }
+      }, 3500);
+    }
+    return;
+  }
+
+  if (kind === 'share-links') {
+    const shares = await apiRequest('/shares');
+    root.innerHTML = `
+      <div class="view-header"><div><h1 class="view-title">Share Links</h1><p class="view-subtitle">Public tokenized share links you have created.</p></div></div>
+      <section class="management-card">
+        <div class="management-list">
+          ${shares.length ? shares.map((s) => `
+            <div class="management-row">
+              <div class="management-row-main">
+                <strong>${esc(s.fileName)} <span class="pill ${s.active ? 'ok' : 'muted'}">${s.active ? 'Active' : s.revokedAt ? 'Revoked' : 'Expired'}</span></strong>
+                <small>Permission: ${esc(s.permission)} · Created ${formatDateTime(s.createdAt)}${s.expiresAt ? ` · Expires ${formatDateTime(s.expiresAt)}` : ' · No expiry'}</small>
+              </div>
+              ${s.active ? `<button type="button" class="danger-button sm" data-revoke-share="${esc(s.fileId)}|${esc(s.id)}">Revoke Link</button>` : ''}
+            </div>`).join('') : '<p class="empty">No share links created yet. Open any file’s Actions menu to generate a secure link.</p>'}
+        </div>
+      </section>
+    `;
+    $$('[data-revoke-share]', root).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const [fileId, shareId] = btn.dataset.revokeShare.split('|');
+        try {
+          await apiRequest(`/files/${fileId}/shares/${shareId}`, { method: 'DELETE' });
+          toast('Share link revoked', 'ok');
+          renderManagement('share-links');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+    return;
+  }
+
+  if (kind === 'audit') {
+    const events = await apiRequest('/audit');
+    root.innerHTML = `
+      <div class="view-header">
+        <div><h1 class="view-title">Audit Logs</h1><p class="view-subtitle">${events.length} recorded authentication, file, sharing, and recovery events.</p></div>
+        <input id="audit-filter" class="quiet-button" placeholder="Filter events..." style="min-width:220px;text-align:left" />
+      </div>
+      <section class="management-card"><div class="management-list" id="audit-list"></div></section>
+    `;
+    const drawAudit = (filter = '') => {
+      const f = filter.trim().toLowerCase();
+      const visible = events.filter((e) => !f || JSON.stringify(e).toLowerCase().includes(f)).slice(0, 150);
+      $('#audit-list', root).innerHTML = visible.length
+        ? visible.map((e) => `<div class="management-row"><div class="management-row-main"><strong>${esc(e.event)}</strong><small>Actor: ${esc(e.userId || e.subject || 'system')} · Target: ${esc(e.name || e.result || e.fileId || '—')}${e.ipAddress ? ` · IP: ${esc(e.ipAddress)}` : ''}</small></div><small style="color:var(--muted)">${formatDateTime(e.at)}</small></div>`).join('')
+        : '<p class="empty">No matching audit events.</p>';
+    };
+    drawAudit();
+    $('#audit-filter', root).addEventListener('input', (e) => drawAudit(e.target.value));
+    return;
+  }
+
+  if (kind === 'security') {
+    const summary = await apiRequest('/security/summary');
+    root.innerHTML = `
+      <div class="view-header"><div><h1 class="view-title">Security Dashboard</h1><p class="view-subtitle">Authentication attempts, quota warnings, and sharing activity.</p></div></div>
+      <div class="management-grid">
+        <section class="management-card"><h2>Security Alerts</h2><div class="management-list">${summary.alerts.length ? summary.alerts.map((a) => `<div class="management-row"><div class="management-row-main"><strong>${esc(a.title)}</strong><small>${esc(a.detail)}</small></div><small>${formatDateTime(a.at)}</small></div>`).join('') : '<p class="empty-sm">No active security alerts.</p>'}</div></section>
+        <section class="management-card"><h2>Recent Sign-ins</h2><div class="management-list">${summary.recentLogins.length ? summary.recentLogins.slice(0, 12).map((e) => `<div class="management-row"><div class="management-row-main"><strong>Sign-in (${esc(e.result || 'success')})</strong><small>User ID: ${esc(e.subject || '—')}</small></div><small>${formatDateTime(e.at)}</small></div>`).join('') : '<p class="empty-sm">No sign-in records yet.</p>'}</div></section>
+      </div>
+    `;
+    return;
+  }
+
+  if (kind === 'storage') {
+    const [storage, health, devices, recovery, backups, portability] = await Promise.all([
+      apiRequest('/storage'),
+      apiRequest('/storage/health').catch(() => null),
+      apiRequest('/storage/devices').catch(() => []),
+      currentUser.role === 'ADMIN' ? apiRequest('/recovery/status').catch(() => null) : Promise.resolve(null),
+      currentUser.role === 'ADMIN' ? apiRequest('/backups/jobs').catch(() => []) : Promise.resolve([]),
+      apiRequest('/storage/portability').catch(() => null),
+    ]);
+    const pct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
+
+    root.innerHTML = `
+      <div class="view-header">
+        <div><h1 class="view-title">Storage &amp; Disaster Recovery</h1><p class="view-subtitle">External HDD/SSD health, encrypted drive unlock, and dual-resident metadata backup for Raspberry Pi replacement.</p></div>
+      </div>
+
+      <div class="management-grid">
+        <section class="management-card">
+          <h2>Primary Data Volume</h2>
+          <div>
+            <strong>${formatBytes(storage.usedBytes)} used</strong> of ${formatBytes(storage.totalBytes)} (${pct}%)
+            <div class="progress-track" style="margin:8px 0"><div class="progress-fill ${pct > 90 ? 'danger' : pct > 75 ? 'warn' : ''}" style="width:${pct}%"></div></div>
+            <small style="color:var(--muted)">Available: ${formatBytes(storage.availableBytes)} · State: <span class="pill ok">${esc(health?.state || storage.status)}</span></small>
+          </div>
+        </section>
+
+        <section class="management-card">
+          <h2>Attached Physical Drives (Raspberry Pi Linux)</h2>
+          <div class="management-list">
+            ${devices.length ? devices.map((d) => `
+              <div class="management-row">
+                <div class="management-row-main">
+                  <strong>${esc(d.name)} <span class="pill ${d.locked ? 'warn' : 'ok'}">${d.locked ? 'Locked' : 'Ready'}</span></strong>
+                  <small>${esc(d.manufacturer || 'Drive')} · ${formatBytes(d.capacityBytes)} · ${esc(d.encryptionType)}</small>
+                </div>
+                <button type="button" class="quiet-button sm" data-unlock="${esc(d.id)}" ${d.encrypted && d.locked ? '' : 'disabled'}>${d.encrypted && d.locked ? 'Unlock' : 'Available'}</button>
+              </div>`).join('') : '<p class="empty-sm">Linux block-device discovery runs automatically on your Raspberry Pi appliance.</p>'}
+          </div>
+        </section>
+      </div>
+
+      ${portability ? `
+      <section class="panel cleanup-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Direct PC / Mac Plug-In &amp; Anti-Corruption Guard</h2>
+            <p class="view-subtitle">Unplug this single HDD/SSD from your Raspberry Pi and plug it directly into Windows or Mac — every photo, video, and document opens cleanly with zero corruption.</p>
+          </div>
+          <span class="pill ${portability.filesystem.windowsReadable ? 'ok' : 'warn'}">${esc(portability.filesystem.type.toUpperCase())} · ${portability.filesystem.windowsReadable ? 'Windows &amp; Mac Ready ✓' : 'Linux-only FS'}</span>
+        </div>
+        <div class="cleanup-grid">
+          <div class="cleanup-tile">
+            <div>
+              <strong>📁 Single-Drive Readable Layout</strong>
+              <small style="margin-top:4px">${portability.counts.humanReadableFiles} of ${portability.counts.totalFiles} files live directly in <code>files/&lt;username&gt;/...</code> with Windows/Mac-safe names.${portability.counts.legacyUuidFiles > 0 ? ` (${portability.counts.legacyUuidFiles} legacy file(s) can be migrated.)` : ''}</small>
+            </div>
+            ${currentUser.role === 'ADMIN' && portability.counts.legacyUuidFiles > 0 ? '<button type="button" class="primary-button sm" id="migrate-readable-btn">Migrate Legacy Files</button>' : '<span class="pill ok">100% Human-Readable ✓</span>'}
+          </div>
+          <div class="cleanup-tile">
+            <div>
+              <strong>🛡 Anti-Corruption Durability</strong>
+              <small style="margin-top:4px">Hardware <code>fsync</code> on every upload + atomic rename metadata writes + ${portability.counts.sha256ProtectedFiles}/${portability.counts.totalFiles} SHA-256 checksums tracked.</small>
+            </div>
+            <button type="button" class="secondary-button sm" id="verify-disk-sha-btn">Verify All File Checksums Now</button>
+          </div>
+          <div class="cleanup-tile">
+            <div>
+              <strong>🌐 Offline PC/Mac Catalog</strong>
+              <small style="margin-top:4px"><code>OPEN_MY_FILES_OFFLINE.html</code> (${portability.offlineArtifacts.offlineCatalogReady ? 'Ready ✓' : 'Pending'}) and <code>README_HOW_TO_ACCESS_YOUR_FILES.txt</code> sit at the root of the drive.</small>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="quiet-button sm" id="refresh-offline-cat-btn">↻ Refresh Catalog</button>
+              ${currentUser.role === 'ADMIN' ? '<button type="button" class="quiet-button sm" id="storage-safe-eject-btn">⏏ Safe Eject</button>' : ''}
+            </div>
+          </div>
+        </div>
+        <p class="form-copy" style="margin-top:10px">${esc(portability.recommendation)}</p>
+        <div id="integrity-report" style="margin-top:10px"></div>
+      </section>` : ''}
+
+      ${recovery ? `
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Dual-Resident Metadata Backup (Burned-Pi Protection)</h2>
+            <p class="view-subtitle">Metadata is mirrored atomically with SHA-256 checksums on BOTH your External HDD and Raspberry Pi disk. If the Pi burns or fails, plug your HDD into a replacement Pi and click Rebuild.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="quiet-button sm" id="rec-verify-btn">Verify Integrity</button>
+            <button type="button" class="primary-button sm" id="rec-sync-btn">↻ Sync Both Mirrors</button>
+            <button type="button" class="secondary-button sm" id="rec-rebuild-btn">Rebuild from HDD</button>
+          </div>
+        </div>
+        <div class="mirror-grid">
+          <div class="mirror-box">
+            <div style="display:flex;justify-content:space-between;align-items:center"><strong>1. External HDD / SSD Mirror</strong><span class="pill ${recovery.mirrors.hdd.verified ? 'ok' : 'warn'}">${recovery.mirrors.hdd.verified ? 'SHA-256 Verified' : 'Needs Sync'}</span></div>
+            <small>Last sync: ${formatDateTime(recovery.mirrors.hdd.createdAt)} · Snapshots kept: ${recovery.mirrors.hdd.historyCount}</small>
+            <code>${esc(recovery.mirrors.hdd.path)}</code>
+            ${recovery.mirrors.hdd.bundleSha256 ? `<small>Digest: <code>${esc(recovery.mirrors.hdd.bundleSha256.slice(0, 24))}…</code></small>` : ''}
+          </div>
+          <div class="mirror-box">
+            <div style="display:flex;justify-content:space-between;align-items:center"><strong>2. Raspberry Pi Local Mirror</strong><span class="pill ${recovery.mirrors.piLocal.verified ? 'ok' : 'warn'}">${recovery.mirrors.piLocal.verified ? 'SHA-256 Verified' : 'Needs Sync'}</span></div>
+            <small>Last sync: ${formatDateTime(recovery.mirrors.piLocal.createdAt)} · Snapshots kept: ${recovery.mirrors.piLocal.historyCount}</small>
+            <code>${esc(recovery.mirrors.piLocal.path)}</code>
+            ${recovery.mirrors.piLocal.bundleSha256 ? `<small>Digest: <code>${esc(recovery.mirrors.piLocal.bundleSha256.slice(0, 24))}…</code></small>` : ''}
+          </div>
+        </div>
+        <div id="recovery-report" style="margin-top:12px"></div>
+      </section>` : ''}
+
+      ${currentUser.role === 'ADMIN' ? `
+      <section class="panel">
+        <div class="panel-head"><h2>Full Data Backup Jobs</h2><button type="button" class="quiet-button sm" id="new-backup-job-btn">+ New Backup Job</button></div>
+        <div class="management-list">
+          ${backups.length ? backups.map((b) => `<div class="management-row"><div class="management-row-main"><strong>${esc(b.name)}</strong><small>Retention: ${b.retentionCount} snapshots · Last result: ${esc(b.lastResult || 'Never run')}${b.lastRunAt ? ` (${formatDateTime(b.lastRunAt)})` : ''}</small></div><button type="button" class="quiet-button sm" data-run-backup="${esc(b.id)}">Run Snapshot</button></div>`).join('') : '<p class="empty-sm">No backup jobs configured. Set MYNAS_BACKUP_ROOT on a second drive to run full snapshots.</p>'}
+        </div>
+      </section>` : ''}
+    `;
+
+    $('#rec-sync-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/recovery/sync', { method: 'POST' });
+        toast('Synced metadata to both External HDD and Pi local mirror', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#verify-disk-sha-btn', root)?.addEventListener('click', async () => {
+      try {
+        const rep = await apiRequest('/storage/verify-integrity', { method: 'POST' });
+        $('#integrity-report', root).innerHTML = `<div class="info-banner"><strong>Anti-Corruption Checksum Audit:</strong> ${rep.healthy ? '0 corrupted files — 100% healthy ✓' : `⚠ Corrupted: ${rep.corrupted.length}, Missing: ${rep.missing.length}`} · Verified ${rep.verifiedCount} of ${rep.checkedFiles} file(s) on disk.</div>`;
+        toast(rep.healthy ? `All ${rep.verifiedCount} files passed SHA-256 verification!` : 'Integrity issues detected — see report', rep.healthy ? 'ok' : 'error');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#refresh-offline-cat-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/storage/refresh-offline-catalog', { method: 'POST' });
+        toast('Updated OPEN_MY_FILES_OFFLINE.html & README on drive root', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#migrate-readable-btn', root)?.addEventListener('click', async () => {
+      try {
+        const out = await apiRequest('/storage/migrate-readable', { method: 'POST' });
+        toast(`Migrated ${out.migratedCount} legacy file(s) to human-readable folders`, 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#storage-safe-eject-btn', root)?.addEventListener('click', async () => {
+      try {
+        const res = await apiRequest('/hardware/safe-eject', { method: 'POST' });
+        toast(res.message, 'ok');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#rec-verify-btn', root)?.addEventListener('click', async () => {
+      try {
+        const rep = await apiRequest('/recovery/verify', { method: 'POST' });
+        $('#recovery-report', root).innerHTML = `<div class="info-banner"><strong>Integrity Check:</strong> ${rep.healthy ? 'Healthy ✓' : 'Attention needed'} · Indexed files: ${rep.indexedFilesCount} · Files on disk: ${rep.diskFilesCount} · Missing: ${rep.missingFromDisk.length} · Unindexed orphans: ${rep.unindexedOnDisk.length}</div>`;
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#rec-rebuild-btn', root)?.addEventListener('click', () => {
+      openActionModal(
+        'Rebuild NAS Metadata from External HDD?',
+        `<p class="form-copy">This restores users, quotas, folders, file index, shares, and adopts any unindexed files on disk from the verified HDD recovery bundle, then syncs both mirrors.</p>
+         <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-reb">Cancel</button><button type="button" class="primary-button" id="confirm-reb">Rebuild Now</button></div>`,
+        (body, close) => {
+          $('#cancel-reb', body).addEventListener('click', close);
+          $('#confirm-reb', body).addEventListener('click', async () => {
+            try {
+              const out = await apiRequest('/recovery/rebuild', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'hdd' }) });
+              close();
+              toast(`Rebuilt ${out.restoredEntries} entries & ${out.restoredUsers} users from ${out.sourceUsed}`, 'ok');
+              renderManagement('storage');
+            } catch (err) { toast(err.message, 'error'); }
+          });
+        },
+      );
+    });
+    $('#new-backup-job-btn', root)?.addEventListener('click', () => {
+      openActionModal(
+        'Create Backup Job',
+        `<form id="bjob-form"><label>Job name<input name="name" placeholder="e.g. weekly-external-backup" required /></label><label>Snapshots to keep<input type="number" name="retentionCount" min="1" max="100" value="7" required /></label><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-bj">Cancel</button><button type="submit" class="primary-button">Create Job</button></div></form>`,
+        (body, close) => {
+          $('#cancel-bj', body).addEventListener('click', close);
+          $('#bjob-form', body).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              await apiRequest('/backups/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: fd.get('name'), retentionCount: Number(fd.get('retentionCount')) }) });
+              close();
+              toast('Backup job created', 'ok');
+              renderManagement('storage');
+            } catch (err) { toast(err.message, 'error'); }
+          });
+        },
+      );
+    });
+    $$('[data-run-backup]', root).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiRequest(`/backups/jobs/${btn.dataset.runBackup}/run`, { method: 'POST' });
+          toast('Backup snapshot completed', 'ok');
+          renderManagement('storage');
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    });
+    $$('[data-unlock]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openActionModal(
+          'Unlock Encrypted Drive',
+          `<form id="unlock-form"><p class="form-copy">Enter the LUKS drive passphrase. It is sent directly to the local Raspberry Pi unlock helper and is never logged.</p><label>Drive password<input type="password" name="password" required /></label><label class="checkbox-inline"><input type="checkbox" name="remember" /> Remember for auto-unlock on this trusted NAS</label><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ul">Cancel</button><button type="submit" class="primary-button">Unlock Drive</button></div></form>`,
+          (body, close) => {
+            $('#cancel-ul', body).addEventListener('click', close);
+            $('#unlock-form', body).addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              try {
+                await apiRequest(`/storage/devices/${btn.dataset.unlock}/unlock`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ password: fd.get('password'), remember: fd.get('remember') === 'on' }),
+                });
+                close();
+                toast('Drive unlocked', 'ok');
+                renderManagement('storage');
+              } catch (err) { toast(err.message, 'error'); }
+            });
+          },
+        );
+      });
+    });
+    return;
+  }
+
+  if (kind === 'health') {
+    const [health, db, storageHealth, hw] = await Promise.all([
+      apiRequest('/health'),
+      currentUser.role === 'ADMIN' ? apiRequest('/database/health').catch(() => null) : Promise.resolve(null),
+      apiRequest('/storage/health').catch(() => null),
+      apiRequest('/hardware/health').catch(() => null),
+    ]);
+    root.innerHTML = `
+      <div class="view-header">
+        <div><h1 class="view-title">Device Health, SMART Drives &amp; Safe Power</h1><p class="view-subtitle">Raspberry Pi 5 power-supply guard, SMART early-wear warnings, and crash-safe shutdown.</p></div>
+        ${currentUser.role === 'ADMIN' ? `
+        <div class="header-actions">
+          <button type="button" class="quiet-button sm" data-hw-act="safe-eject">⏏ Safely Eject HDD</button>
+          <button type="button" class="quiet-button sm" data-hw-act="safe-reboot">↻ Safe Reboot</button>
+          <button type="button" class="danger-button sm" data-hw-act="safe-shutdown">⏻ Safe Shutdown</button>
+        </div>` : ''}
+      </div>
+
+      ${hw?.warnings?.length ? `<div style="display:grid;gap:8px;margin-bottom:16px">${hw.warnings.map((w) => `<div class="health-warn-banner">⚠ ${esc(w)}</div>`).join('')}</div>` : ''}
+
+      <div class="management-grid">
+        <section class="management-card">
+          <h2>Appliance &amp; Power Supply Telemetry</h2>
+          <div class="management-list">
+            <div class="management-row"><div class="management-row-main"><strong>Device Name</strong><small>${esc(health.deviceName)} (${esc(hw?.platform || 'node')} / ${esc(hw?.arch || '')})</small></div><span class="pill ok">${esc(health.status)}</span></div>
+            <div class="management-row"><div class="management-row-main"><strong>Uptime &amp; CPU</strong><small>${Math.floor((health.uptimeSeconds || 0) / 60)} min app uptime · ${hw?.cpuCores || '—'} cores${hw?.cpuTempC != null ? ` · CPU ${hw.cpuTempC}°C` : ''}</small></div></div>
+            <div class="management-row"><div class="management-row-main"><strong>Memory Usage</strong><small>${hw?.memory ? `${hw.memory.usedPercent}% used (${formatBytes(hw.memory.freeBytes)} free of ${formatBytes(hw.memory.totalBytes)})` : '—'}</small></div></div>
+            <div class="management-row"><div class="management-row-main"><strong>Raspberry Pi Power &amp; Voltage Guard</strong><small>${hw?.power?.available ? (hw.power.warning || 'Stable 5V power supply detected ✓') : 'Recommended: Official 27W Raspberry Pi 5 USB-C PSU (active monitoring runs on Raspberry Pi OS)'}</small></div><span class="pill ${hw?.power?.warning ? 'warn' : 'ok'}">${hw?.power?.warning ? 'Check PSU' : 'Protected'}</span></div>
+            ${db ? `<div class="management-row"><div class="management-row-main"><strong>Metadata Store Mode</strong><small>${esc(db.mode)} ${db.connected ? '(PostgreSQL connected)' : '(Dual-Mirror JSON + Human-Readable HDD active)'}</small></div></div>` : ''}
+          </div>
+        </section>
+
+        <section class="management-card">
+          <h2>SMART External Drive Health</h2>
+          <div class="management-list">
+            <div class="management-row"><div class="management-row-main"><strong>Primary Data Mount</strong><small>${esc(storageHealth?.state || health.storageState)} · ${storageHealth?.capacity?.freePercent != null ? `${storageHealth.capacity.freePercent}% free` : '—'}</small></div><span class="pill ${health.storageState === 'connected' ? 'ok' : 'danger'}">${esc(health.storageState)}</span></div>
+            ${hw?.drives?.length ? hw.drives.map((d) => `
+              <div class="management-row">
+                <div class="management-row-main">
+                  <strong>${esc(d.model)} (${esc(d.device)})</strong>
+                  <small>${formatBytes(d.capacityBytes)} · ${d.temperatureC != null ? `${d.temperatureC}°C · ` : ''}${d.powerOnHours != null ? `${d.powerOnHours}h power-on · ` : ''}Reallocated: ${d.reallocatedSectors ?? '—'}</small>
+                  ${d.warningMessage ? `<small style="color:var(--red)">${esc(d.warningMessage)}</small>` : ''}
+                </div>
+                <span class="pill ${d.smartStatus === 'PASSED' ? 'ok' : d.smartStatus === 'UNAVAILABLE' ? 'muted' : 'danger'}">${esc(d.smartStatus)}</span>
+              </div>`).join('') : '<p class="empty-sm">SMART early-wear drive monitoring (<code>smartctl</code>) runs automatically when deployed on your Raspberry Pi 5 with external USB HDD/SSD.</p>'}
+          </div>
+        </section>
+      </div>
+    `;
+
+    $$('[data-hw-act]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.hwAct;
+        const labelMap = { 'safe-eject': 'Safely Eject External HDD', 'safe-reboot': 'Safe Reboot Raspberry Pi', 'safe-shutdown': 'Safe Shutdown Raspberry Pi' };
+        openActionModal(
+          `${labelMap[act]}?`,
+          `<p class="form-copy">MyNAS will first sync SHA-256 metadata to BOTH your External HDD and Raspberry Pi disk, flush filesystem buffers, and then execute <strong>${esc(labelMap[act])}</strong>.</p>
+           <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-hw">Cancel</button><button type="button" class="primary-button" id="confirm-hw">Sync &amp; Proceed</button></div>`,
+          (body, close) => {
+            $('#cancel-hw', body).addEventListener('click', close);
+            $('#confirm-hw', body).addEventListener('click', async () => {
+              try {
+                const res = await apiRequest(`/hardware/${act}`, { method: 'POST' });
+                close();
+                toast(res.message, 'ok');
+              } catch (err) { toast(err.message, 'error'); }
+            });
+          },
+        );
+      });
+    });
+    return;
+  }
+
+  // Settings, QR Pairing & Anywhere Remote Access
+  const [device, qrInfo] = await Promise.all([
+    currentUser.role === 'ADMIN' ? apiRequest('/device').catch(() => null) : Promise.resolve(null),
+    apiRequest('/onboarding/qr-info').catch(() => null),
+  ]);
+  const originUrl = window.location.origin;
+  const qrSvg = qrInfo && window.MyNasQR ? window.MyNasQR.renderQrSvg(qrInfo.deepLink, 190) : '';
+
+  root.innerHTML = `
+    <div class="view-header"><div><h1 class="view-title">Remote Access, QR Pairing &amp; Settings</h1><p class="view-subtitle">60-second phone pairing via QR code and anywhere HTTPS remote access with zero port forwarding.</p></div></div>
+    <div class="management-grid">
+      <section class="management-card">
+        <h2>📱 60-Second Phone Pairing QR Code</h2>
+        <p class="form-copy">Family members simply scan this QR code inside the <strong>MyNAS Android / iOS app</strong> to connect automatically over Home Wi-Fi and Remote HTTPS — zero URL typing required.</p>
+        <div class="qr-card-wrap">
+          <div class="qr-frame">${qrSvg}</div>
+          <div style="flex:1;min-width:180px;display:grid;gap:8px">
+            <div><strong>Box ID:</strong> <code>${esc(qrInfo?.deviceCode || 'mynas')}</code></div>
+            <div><strong>Home Wi-Fi:</strong><br/><small>${esc(qrInfo?.lanUrl || originUrl)}</small></div>
+            <div><strong>Anywhere HTTPS:</strong><br/><small>${esc(qrInfo?.remoteUrl || originUrl)}</small></div>
+            <div class="header-actions">
+              <button type="button" class="secondary-button sm" id="copy-qr-link-btn">Copy Pairing Link</button>
+              <button type="button" class="quiet-button sm" id="print-qr-btn">Print Box Sticker</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="management-card">
+        <h2>🌐 Anywhere Remote Access (Cloudflare Tunnel)</h2>
+        <p class="form-copy">Keep your Raspberry Pi at home. An outbound encrypted Cloudflare Tunnel lets you and your family open MyNAS over HTTPS from any country without router port forwarding or VPN apps.</p>
+        ${device ? `
+        <form id="remote-form">
+          <div class="management-row"><div class="management-row-main"><strong>Device ID</strong><small>${esc(device.deviceId)}</small></div><span class="pill info">${esc(device.remoteAccess?.status || 'not configured')}</span></div>
+          <label>Public HTTPS Remote URL (e.g. https://home.yourdomain.com)
+            <input name="endpoint" value="${esc(device.remoteAccess?.endpoint || '')}" placeholder="https://home.yourdomain.com" />
+          </label>
+          <label class="checkbox-inline"><input type="checkbox" name="enabled" ${device.remoteAccess?.enabled ? 'checked' : ''} /> Enable remote access endpoint</label>
+          <div class="modal-actions"><button type="submit" class="primary-button sm">Save Remote Config</button></div>
+        </form>
+        <p class="form-copy" style="margin-top:6px">On your Raspberry Pi, run:</p>
+        <pre class="code-block">sudo bash scripts/enable-cloudflare-tunnel.sh &lt;YOUR_CLOUDFLARE_TUNNEL_TOKEN&gt; https://home.yourdomain.com</pre>
+        ` : '<p class="empty-sm">Administrator role is required to configure remote access.</p>'}
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Account &amp; Security Preferences</h2></div>
+      <div class="management-list">
+        <div class="management-row"><div class="management-row-main"><strong>Account</strong><small>${esc(currentUser.displayName)} (@${esc(currentUser.username)})</small></div><button type="button" class="quiet-button sm" id="settings-edit-profile">Edit Profile / OTP</button></div>
+        <div class="management-row"><div class="management-row-main"><strong>Password &amp; Sessions</strong><small>Changing your password signs out all other devices immediately.</small></div><button type="button" class="quiet-button sm" id="settings-change-pw">Change Password</button></div>
+      </div>
+    </section>
+  `;
+
+  $('#copy-qr-link-btn', root)?.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(qrInfo?.deepLink || originUrl).catch(() => {});
+    toast('Pairing deep link copied', 'ok');
+  });
+  $('#print-qr-btn', root)?.addEventListener('click', () => window.print());
+  $('#settings-edit-profile', root)?.addEventListener('click', openProfileModal);
+  $('#settings-change-pw', root)?.addEventListener('click', () => $('#change-password-modal').showModal());
+  $('#remote-form', root)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    try {
+      await apiRequest('/device/remote-access', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: fd.get('enabled') === 'on', endpoint: String(fd.get('endpoint') || '').trim() || undefined }),
+      });
+      toast('Remote access configuration saved', 'ok');
+      renderManagement('settings');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+/* ---------------- MASTER ROUTER ---------------- */
+async function render() {
+  if (!token || !currentUser) return;
+  updateActiveNav();
+  refreshShellTelemetry();
+  const p = currentPage();
+  try {
+    if (p === 'dashboard') return await renderDashboard();
+    if (p === 'photos') return await renderPhotos();
+    if (p === 'videos') return await renderVideos();
+    if (['files', 'music', 'docs', 'shared', 'favorites', 'trash'].includes(p)) return await renderFilesPage(p);
+    return await renderManagement(p);
+  } catch (error) {
+    showView('dashboard');
+    $('#dashboard-view').innerHTML = `<section class="panel"><p class="empty">${esc(error.message)}</p></section>`;
+  }
+}
+
+function hydrateSession(userObj) {
+  currentUser = userObj;
+  $('#login-screen').classList.add('hidden');
+  $('#profile-avatar').textContent = (currentUser.displayName || currentUser.username || 'U').slice(0, 1).toUpperCase();
+  $('#profile-name').textContent = currentUser.displayName;
+  const rolePretty = currentUser.role === 'ADMIN' ? 'Admin' : currentUser.role === 'TEMPORARY_USER' ? 'Guest' : 'Family';
+  $('#profile-role').textContent = rolePretty;
+  $('#profile-menu-summary').innerHTML = `<strong>${esc(currentUser.displayName)}</strong>@${esc(currentUser.username)} · ${esc(rolePretty)}${currentUser.maskedEmail ? `<br/>${esc(currentUser.maskedEmail)}` : ''}`;
+
+  const isAdmin = currentUser.role === 'ADMIN';
+  const canManageTemp = isAdmin || (currentUser.role === 'FAMILY_USER' && currentUser.permissions?.canCreateTempUsers);
+  $('#users-link').hidden = !canManageTemp;
+  $('#audit-link').hidden = !isAdmin;
+  $('#security-link').hidden = !isAdmin;
+
+  if (currentUser.passwordSetupRequired) {
+    $('#password-setup-error').textContent = '';
+    $('#password-setup-modal').showModal();
+  } else {
+    render();
+  }
+}
+
+function openProfileModal() {
+  $('#profile-edit-name').value = currentUser.displayName || '';
+  $('#profile-edit-email').value = currentUser.email || '';
+  $('#profile-edit-phone').value = currentUser.phone || '';
+  $('#profile-error').textContent = '';
+  $('#profile-modal').showModal();
+}
+
+/* ---------------- AUTH TABS & EVENT WIRING ---------------- */
+function setAuthTab(tab) {
+  $$('.login-tab').forEach((btn) => {
+    const sel = btn.dataset.authTab === tab;
+    btn.classList.toggle('selected', sel);
+    btn.setAttribute('aria-selected', String(sel));
+  });
+  $('#login-form').hidden = tab !== 'password';
+  $('#otp-login-form').hidden = tab !== 'otp';
+  $('#reset-form').hidden = tab !== 'reset';
+}
+
+$$('.login-tab').forEach((btn) => btn.addEventListener('click', () => setAuthTab(btn.dataset.authTab)));
+$('#go-reset-tab').addEventListener('click', () => setAuthTab('reset'));
+
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  const fd = new FormData(e.currentTarget);
+  try {
+    const session = await apiRequest('/auth/login', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }),
+    });
+    saveToken(session.accessToken, $('#remember-me').checked);
+    const me = await apiRequest('/auth/me');
+    hydrateSession(me);
+    toast(`Signed in as ${me.displayName}`, 'ok');
+  } catch (err) {
+    $('#login-error').textContent = err.message;
+  }
+});
+
+$('#send-login-otp-btn').addEventListener('click', async () => {
+  $('#otp-login-error').textContent = '';
+  const identifier = $('#otp-identifier').value.trim();
+  if (!identifier) { $('#otp-login-error').textContent = 'Enter your email, phone, or username first.'; return; }
+  try {
+    const res = await apiRequest('/auth/otp/request', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, purpose: 'LOGIN' }),
+    });
+    activeLoginOtpChallengeId = res.challengeId;
+    $('#otp-login-step2').hidden = false;
+    $('#otp-login-hint').innerHTML = `6-digit OTP issued for <strong>${esc(res.maskedDestination)}</strong>.${res.devCode ? `<br/>Local test OTP code: <strong>${esc(res.devCode)}</strong>` : res.deliveryMode === 'unconfigured' ? '<br/>Configure MYNAS_OTP_WEBHOOK_URL on the Pi for live email/SMS delivery.' : ''}`;
+  } catch (err) {
+    $('#otp-login-error').textContent = err.message;
+  }
+});
+
+$('#otp-login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#otp-login-error').textContent = '';
+  try {
+    const session = await apiRequest('/auth/otp/verify', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: activeLoginOtpChallengeId, code: $('#otp-login-code').value.trim() }),
+    });
+    saveToken(session.accessToken, true);
+    const me = await apiRequest('/auth/me');
+    hydrateSession(me);
+    toast('Signed in with OTP', 'ok');
+  } catch (err) {
+    $('#otp-login-error').textContent = err.message;
+  }
+});
+
+$('#send-reset-otp-btn').addEventListener('click', async () => {
+  $('#reset-error').textContent = '';
+  const identifier = $('#reset-identifier').value.trim();
+  if (!identifier) { $('#reset-error').textContent = 'Enter your email, phone, or username first.'; return; }
+  try {
+    const res = await apiRequest('/auth/password/reset-request', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, purpose: 'PASSWORD_RESET' }),
+    });
+    activeResetOtpChallengeId = res.challengeId;
+    $('#reset-step2').hidden = false;
+    $('#reset-hint').innerHTML = `Recovery OTP sent to <strong>${esc(res.maskedDestination)}</strong>.${res.devCode ? `<br/>Local test OTP code: <strong>${esc(res.devCode)}</strong>` : ''}`;
+  } catch (err) {
+    $('#reset-error').textContent = err.message;
+  }
+});
+
+$('#reset-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#reset-error').textContent = '';
+  try {
+    await apiRequest('/auth/password/reset-confirm', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: activeResetOtpChallengeId,
+        code: $('#reset-code').value.trim(),
+        newPassword: $('#reset-new-password').value,
+      }),
+    });
+    toast('Password reset successfully. Sign in with your new password.', 'ok');
+    setAuthTab('password');
+  } catch (err) {
+    $('#reset-error').textContent = err.message;
+  }
+});
+
+// Shell & modal listeners
+$('#menu-toggle').addEventListener('click', () => {
+  $('#sidebar').classList.toggle('open');
+  $('#sidebar-scrim').classList.toggle('open');
+});
+$('#mobile-more-btn').addEventListener('click', () => {
+  $('#sidebar').classList.add('open');
+  $('#sidebar-scrim').classList.add('open');
+});
+$('#sidebar-scrim').addEventListener('click', closeMobileSidebar);
+
+$('#sidebar-upload-btn').addEventListener('click', () => $('#global-upload-input').click());
+$('#mobile-upload-btn').addEventListener('click', () => $('#global-upload-input').click());
+$('#global-upload-input').addEventListener('change', (e) => {
+  uploadFileList(e.target.files);
+  e.target.value = '';
+});
+$('#pause-upload-btn').addEventListener('click', () => activeUploadController?.togglePause());
+$('#cancel-upload-btn').addEventListener('click', () => activeUploadController?.cancel());
+
+$('#refresh-button').addEventListener('click', render);
+window.addEventListener('hashchange', render);
+
+let searchTimer;
+$('#search-input').addEventListener('input', (e) => {
+  $('#clear-search-btn').hidden = !e.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const p = currentPage();
+    if (!['files', 'photos', 'videos', 'music', 'docs', 'shared', 'favorites', 'trash'].includes(p)) {
+      location.hash = '#files';
+    } else {
+      render();
+    }
+  }, 180);
+});
+$('#clear-search-btn').addEventListener('click', () => {
+  $('#search-input').value = '';
+  $('#clear-search-btn').hidden = true;
+  render();
+});
+
+// Dropdowns
+$('#profile-menu-button').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('#profile-menu');
+  const next = !menu.hidden;
+  closeAllDropdowns();
+  menu.hidden = next;
+  $('#profile-menu-button').setAttribute('aria-expanded', String(!next));
+});
+$('#notifications-button').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = $('#notifications-menu');
+  const next = !menu.hidden;
+  closeAllDropdowns();
+  menu.hidden = next;
+});
+document.addEventListener('click', closeAllDropdowns);
+$('#open-security-from-notif').addEventListener('click', () => { closeAllDropdowns(); location.hash = '#security'; });
+$('#open-profile-modal-btn').addEventListener('click', () => { closeAllDropdowns(); openProfileModal(); });
+$('#open-password-modal-btn').addEventListener('click', () => { closeAllDropdowns(); $('#change-password-modal').showModal(); });
+$('#logout-button').addEventListener('click', async () => {
+  try { await apiRequest('/auth/logout', { method: 'POST' }); } catch {}
+  signOut(true);
+});
+
+// Dialog close & preview controls
+$('#action-modal-close').addEventListener('click', () => $('#action-modal').close());
+$('#preview-close').addEventListener('click', () => { $('#preview-stage').innerHTML = ''; $('#preview-modal').close(); });
+$('#preview-prev').addEventListener('click', () => { lightboxIndex = (lightboxIndex - 1 + lightboxList.length) % lightboxList.length; renderLightboxItem(); });
+$('#preview-next').addEventListener('click', () => { lightboxIndex = (lightboxIndex + 1) % lightboxList.length; renderLightboxItem(); });
+document.addEventListener('keydown', (e) => {
+  if (!$('#preview-modal').open) return;
+  if (e.key === 'ArrowLeft' && lightboxList.length > 1) { lightboxIndex = (lightboxIndex - 1 + lightboxList.length) % lightboxList.length; renderLightboxItem(); }
+  if (e.key === 'ArrowRight' && lightboxList.length > 1) { lightboxIndex = (lightboxIndex + 1) % lightboxList.length; renderLightboxItem(); }
+});
+$$('[data-close-dialog]').forEach((btn) => btn.addEventListener('click', () => $(`#${btn.dataset.closeDialog}`).close()));
+
+$('#user-role-select').addEventListener('change', updateUserModalFields);
+$('#user-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#user-error').textContent = '';
+  const fd = new FormData(e.currentTarget);
+  const tempOnly = $('#user-modal').dataset.tempOnly === 'true';
+  const role = tempOnly ? 'TEMPORARY_USER' : fd.get('role');
+  const payload = {
+    username: String(fd.get('username')).trim(),
+    displayName: String(fd.get('displayName')).trim(),
+    password: String(fd.get('password')),
+    ...(fd.get('email') ? { email: String(fd.get('email')).trim() } : {}),
+    ...(fd.get('phone') ? { phone: String(fd.get('phone')).trim() } : {}),
+    ...(role === 'TEMPORARY_USER' && fd.get('expiresAt') ? { expiresAt: new Date(fd.get('expiresAt')).toISOString() } : {}),
+  };
+  if (!tempOnly) {
+    payload.role = role;
+    if (role === 'FAMILY_USER') {
+      payload.permissions = {
+        canCreateTempUsers: fd.get('canCreateTempUsers') === 'on',
+        canManageOwnTempUsers: fd.get('canManageOwnTempUsers') === 'on',
+        canCreateShares: fd.get('canCreateShares') === 'on',
+      };
+    }
+  }
+  try {
+    await apiRequest(tempOnly ? '/users/temporary' : '/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    $('#user-modal').close();
+    e.currentTarget.reset();
+    toast('Account created', 'ok');
+    render();
+  } catch (err) {
+    $('#user-error').textContent = err.message;
+  }
+});
+
+$('#password-setup-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.currentTarget);
+  const pw = String(fd.get('password'));
+  if (pw !== String(fd.get('confirmPassword'))) { $('#password-setup-error').textContent = 'Passwords do not match.'; return; }
+  try {
+    await apiRequest('/auth/password/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+    $('#password-setup-modal').close();
+    signOut(false);
+    $('#login-error').textContent = 'Password activated! Sign in with your new password.';
+  } catch (err) {
+    $('#password-setup-error').textContent = err.message;
+  }
+});
+
+$('#change-password-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.currentTarget);
+  const newPassword = String(fd.get('newPassword'));
+  if (newPassword !== String(fd.get('confirmNewPassword'))) { $('#change-password-error').textContent = 'New passwords do not match.'; return; }
+  try {
+    await apiRequest('/auth/password/change', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: String(fd.get('currentPassword')), newPassword }),
+    });
+    $('#change-password-modal').close();
+    signOut(false);
+    toast('Password updated. Sign in with your new password.', 'ok');
+  } catch (err) {
+    $('#change-password-error').textContent = err.message;
+  }
+});
+
+$('#profile-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.currentTarget);
+  try {
+    const updated = await apiRequest('/auth/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        displayName: String(fd.get('displayName')).trim(),
+        email: String(fd.get('email') || '').trim(),
+        phone: String(fd.get('phone') || '').trim(),
+      }),
+    });
+    $('#profile-modal').close();
+    hydrateSession(updated);
+    toast('Profile & OTP contact updated', 'ok');
+  } catch (err) {
+    $('#profile-error').textContent = err.message;
+  }
+});
+
+// Factory 60-second claim onboarding
+$('#claim-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#claim-error').textContent = '';
+  const fd = new FormData(e.currentTarget);
+  try {
+    const res = await apiRequest('/onboarding/claim', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        applianceName: String(fd.get('applianceName') || '').trim(),
+        username: String(fd.get('username') || '').trim(),
+        displayName: String(fd.get('displayName') || '').trim(),
+        password: String(fd.get('password')),
+        ...(fd.get('email') ? { email: String(fd.get('email')).trim() } : {}),
+        ...(fd.get('phone') ? { phone: String(fd.get('phone')).trim() } : {}),
+        ...(fd.get('claimCode') ? { claimCode: String(fd.get('claimCode')).trim() } : {}),
+      }),
+    });
+    saveToken(res.accessToken, true);
+    $('.login-tabs').hidden = false;
+    $('#claim-form').hidden = true;
+    hydrateSession(res.user);
+    toast(`Welcome! ${res.applianceName} is ready.`, 'ok');
+  } catch (err) {
+    $('#claim-error').textContent = err.message;
+  }
+});
+
+// Bootstrap existing session or 60-second fresh appliance claim wizard
+if (token) {
+  apiRequest('/auth/me').then(hydrateSession).catch(() => signOut(false));
+} else {
+  apiRequest('/onboarding/status', { skipAuthRedirect: true }).then((st) => {
+    if (st?.needsSetup) {
+      $('.login-tabs').hidden = true;
+      $('#login-form').hidden = true;
+      $('#otp-login-form').hidden = true;
+      $('#reset-form').hidden = true;
+      $('#claim-form').hidden = false;
+      $('#claim-banner').textContent = `New MyNAS Box (${st.deviceCode}) detected! Set your Family Admin account to finish 60-second setup.`;
+      $('#claim-code-wrap').hidden = !st.claimCodeRequired;
+    }
+  }).catch(() => {});
+}

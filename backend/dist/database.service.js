@@ -8,14 +8,21 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DatabaseService = void 0;
 const common_1 = require("@nestjs/common");
-const client_1 = require("@prisma/client");
-let DatabaseService = class DatabaseService extends client_1.PrismaClient {
+let DatabaseService = class DatabaseService {
     required = process.env.MYNAS_DATABASE_REQUIRED === 'true';
+    client;
+    getClient() {
+        if (!this.client) {
+            const { PrismaClient: PrismaClientCtor } = require('@prisma/client');
+            this.client = new PrismaClientCtor();
+        }
+        return this.client;
+    }
     async health() {
         if (!process.env.DATABASE_URL)
             return { configured: false, connected: false, mode: 'json-compatibility' };
         try {
-            await this.$queryRaw `SELECT 1`;
+            await this.getClient().$queryRaw `SELECT 1`;
             return { configured: true, connected: true, mode: 'postgresql' };
         }
         catch (error) {
@@ -25,7 +32,7 @@ let DatabaseService = class DatabaseService extends client_1.PrismaClient {
         }
     }
     async onModuleDestroy() {
-        await this.$disconnect();
+        await this.client?.$disconnect();
     }
 };
 exports.DatabaseService = DatabaseService;

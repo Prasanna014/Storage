@@ -1,19 +1,23 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
 import { accessSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from 'fs';
 import { basename, dirname, extname, join, resolve } from 'path';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { AuthenticatedUser, Role } from './auth.types';
+import { durableCommitFile, durableCopyFile, durableWriteJson, durableWriteText, fsyncPath, sanitizePortableName } from './durable-fs';
 import { FamilyStorageService } from './family-storage.service';
 import { AuthService } from './auth.service';
+import { RecoveryService } from './recovery.service';
 
 export interface NasFile {
   id: string;
   name: string;
   type: 'image' | 'video' | 'document' | 'audio' | 'archive' | 'other';
   size: number;
+  sha256?: string;
+  source?: 'web' | 'mobile-backup' | 'api';
   modifiedAt: string;
   owner: string;
   ownerId: string;
@@ -36,7 +40,9 @@ export interface MediaJob {
   category: NasFile['type'];
   mimeType?: string;
   state: MediaJobState;
-  outcome?: 'thumbnail-generated' | 'unsupported';
+  outcome?: 'thumbnail-generated' | 'video-transcoded' | 'ffmpeg-unavailable' | 'unsupported';
+  hasThumbnail?: boolean;
+  transcodeReady?: boolean;
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -78,6 +84,8 @@ export interface FolderPermission {
   canView: boolean;
   canDownload: boolean;
   canUpload: boolean;
+  canRename?: boolean;
+  canDelete?: boolean;
   expiresAt?: string;
   createdAt: string;
 }
@@ -175,6 +183,7 @@ export class NasService {
   private readonly storageManifestPath = join(this.systemRoot, 'storage.json');
   private readonly mediaJobsPath = join(this.systemRoot, 'media-jobs.json');
   private readonly thumbnailsRoot = join(this.systemRoot, 'thumbnails');
+  private readonly transcodesRoot = join(this.systemRoot, 'transcodes');
   private readonly versionsRoot = join(this.systemRoot, 'versions');
   private readonly versionsPath = join(this.systemRoot, 'file-versions.json');
   private readonly uploadsRoot = join(this.systemRoot, 'uploads');
@@ -188,11 +197,16 @@ export class NasService {
   private readonly activeUploadWrites = new Set<string>();
   private readonly maxUploadBytes = this.readMaxUploadBytes();
 
-  constructor(private readonly familyStorage: FamilyStorageService, private readonly authService: AuthService) {
+  constructor(
+    private readonly familyStorage: FamilyStorageService,
+    private readonly authService: AuthService,
+    @Optional() private readonly recoveryService?: RecoveryService,
+  ) {
     this.assertDataRootMounted();
     mkdirSync(this.filesRoot, { recursive: true });
     mkdirSync(this.trashRoot, { recursive: true, mode: 0o700 });
     mkdirSync(this.thumbnailsRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(this.transcodesRoot, { recursive: true, mode: 0o700 });
     mkdirSync(this.versionsRoot, { recursive: true, mode: 0o700 });
     mkdirSync(this.uploadsRoot, { recursive: true, mode: 0o700 });
     mkdirSync(this.quarantineRoot, { recursive: true, mode: 0o700 });
@@ -209,6 +223,7 @@ export class NasService {
     if (!existsSync(this.backupJobsPath)) writeFileSync(this.backupJobsPath, '[]\n', { mode: 0o600 });
     this.ensureDeviceRegistration();
     this.refreshStorageManifest();
+    this.refreshOfflinePortableCatalog();
   }
 
   health() {
@@ -392,6 +407,7 @@ export class NasService {
       await pipeline(source, limiter, createWriteStream(temporaryPath, { flags: 'a', mode: 0o600 }));
       if (received !== expectedChunkSize) throw new BadRequestException('Chunk length does not match the declared range');
       session.receivedSize += received;
+      fsyncPath(temporaryPath);
       this.writeUploadSessions(this.readUploadSessions().map((item) => item.id === id ? session : item));
       this.audit('upload.chunk_received', user.id, id, `${session.receivedSize}/${session.expectedSize}`);
       return this.publicUploadSession(session);
@@ -490,15 +506,28 @@ export class NasService {
   mediaStatus(user: AuthenticatedUser, id: string) {
     const file = this.findReadableFile(user, id, 'VIEW');
     const job = this.readMediaJobs().find((item) => item.fileId === file.id);
-    if (!job) throw new NotFoundException('Media status not found');
-    return { fileId: job.fileId, category: job.category, mimeType: job.mimeType, state: job.state, outcome: job.outcome, error: job.error, updatedAt: job.updatedAt };
+    const transcodeReady = existsSync(this.transcodePath(file.id));
+    const hasThumbnail = existsSync(join(this.thumbnailsRoot, `${file.id}.jpg`));
+    if (!job) {
+      return { fileId: file.id, category: file.type, state: 'completed', outcome: 'unsupported', hasThumbnail, transcodeReady, updatedAt: file.modifiedAt };
+    }
+    return {
+      fileId: job.fileId,
+      category: job.category,
+      mimeType: job.mimeType,
+      state: job.state,
+      outcome: job.outcome,
+      hasThumbnail,
+      transcodeReady,
+      error: job.error,
+      updatedAt: job.updatedAt,
+    };
   }
 
   thumbnail(user: AuthenticatedUser, id: string) {
     const file = this.findReadableFile(user, id, 'VIEW');
-    const job = this.readMediaJobs().find((item) => item.fileId === file.id);
     const thumbnailPath = join(this.thumbnailsRoot, `${file.id}.jpg`);
-    if (!job || job.state !== 'completed' || job.outcome !== 'thumbnail-generated' || !existsSync(thumbnailPath)) {
+    if (!existsSync(thumbnailPath)) {
       throw new NotFoundException('Thumbnail not available');
     }
     return createReadStream(thumbnailPath);
@@ -506,19 +535,43 @@ export class NasService {
 
   createFolder(user: AuthenticatedUser, name: string, parentId?: string) {
     const safeName = this.safeName(name);
-    const parent = parentId ? this.readFiles().find((file) => file.id === parentId && file.isFolder) : undefined;
+    const allFiles = this.readFiles();
+    const parent = parentId ? allFiles.find((file) => file.id === parentId && file.isFolder) : undefined;
     if (parentId && (!parent || !this.canWriteToFolder(user, parent))) throw new ForbiddenException('You cannot create folders here');
     const ownerId = parent && parent.ownerId !== user.id && user.role !== Role.ADMIN ? parent.ownerId : user.id;
     this.assertNameAvailable(ownerId, safeName, undefined, parentId);
     const folderId = crypto.randomUUID();
-    const folder: NasFile = { id: folderId, name: safeName, size: 0, type: 'other', modifiedAt: new Date().toISOString(), owner: parent?.owner ?? user.displayName, ownerId, parentId, relativePath: `${ownerId}/${folderId}`, shared: false, isFolder: true };
+    const relativePath = this.buildReadableRelativePath(allFiles, ownerId, safeName, parentId, user.username);
+    const folder: NasFile = {
+      id: folderId,
+      name: safeName,
+      size: 0,
+      type: 'other',
+      modifiedAt: new Date().toISOString(),
+      owner: parent?.owner ?? user.displayName,
+      ownerId,
+      parentId,
+      relativePath,
+      shared: false,
+      isFolder: true,
+    };
     mkdirSync(this.contentPath(folder), { recursive: true, mode: 0o700 });
-    this.writeFiles([folder, ...this.readFiles()]);
+    this.writeFiles([folder, ...allFiles]);
     this.audit('folder.created', user.id, folder.id, folder.name);
+    this.syncRecoveryMirrors(user.id);
     return folder;
   }
 
-  grantFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string, canDownload: boolean, canUpload: boolean, expiresAt?: string) {
+  grantFolderPermission(
+    user: AuthenticatedUser,
+    folderId: string,
+    recipientUserId: string,
+    canDownload: boolean,
+    canUpload: boolean,
+    expiresAt?: string,
+    canRename = false,
+    canDelete = false,
+  ) {
     const folder = this.findActiveFile(user, folderId);
     if (!folder.isFolder) throw new BadRequestException('Only folders can be shared with family members');
     if (recipientUserId === user.id) throw new BadRequestException('You already own this folder');
@@ -527,10 +580,27 @@ export class NasService {
     const expiry = expiresAt ? new Date(expiresAt) : undefined;
     if (expiry && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) throw new BadRequestException('Permission expiry must be in the future');
     const permissions = this.readFolderPermissions().filter((permission) => !(permission.folderId === folderId && permission.userId === recipientUserId));
-    const permission: FolderPermission = { folderId, userId: recipientUserId, canView: true, canDownload, canUpload, createdAt: new Date().toISOString(), ...(expiry ? { expiresAt: expiry.toISOString() } : {}) };
+    const permission: FolderPermission = {
+      folderId,
+      userId: recipientUserId,
+      canView: true,
+      canDownload,
+      canUpload,
+      canRename,
+      canDelete,
+      createdAt: new Date().toISOString(),
+      ...(expiry ? { expiresAt: expiry.toISOString() } : {}),
+    };
     this.writeFolderPermissions([permission, ...permissions]);
-    this.audit('folder.permission_granted', user.id, folderId, `recipient=${recipientUserId};download=${canDownload};upload=${canUpload}`);
+    this.audit('folder.permission_granted', user.id, folderId, `recipient=${recipientUserId};download=${canDownload};upload=${canUpload};rename=${canRename};delete=${canDelete}`);
+    this.syncRecoveryMirrors(user.id);
     return permission;
+  }
+
+  listFolderPermissions(user: AuthenticatedUser, folderId: string) {
+    const folder = this.findActiveFile(user, folderId);
+    if (!folder.isFolder) throw new BadRequestException('Only folders have family permissions');
+    return this.readFolderPermissions().filter((permission) => permission.folderId === folderId);
   }
 
   revokeFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string) {
@@ -543,14 +613,506 @@ export class NasService {
   }
 
   renameFile(user: AuthenticatedUser, id: string, name: string) {
-    const file = this.findActiveFile(user, id);
+    const file = this.findModifiableFile(user, id, 'rename');
     const safeName = this.safeName(name);
-    if (file.name !== safeName) this.assertNameAvailable(file.ownerId, safeName, id);
+    const allFiles = this.readFiles();
+    if (file.name !== safeName) this.assertNameAvailable(file.ownerId, safeName, id, file.parentId);
+    const oldRelative = file.relativePath ?? file.id;
+    const oldDiskPath = this.contentPath(file);
+    const newRelative = this.buildReadableRelativePath(allFiles, file.ownerId, safeName, file.parentId, user.username);
+    const newDiskPath = this.resolveStoragePath(newRelative);
+    if (oldDiskPath !== newDiskPath && existsSync(oldDiskPath)) {
+      mkdirSync(dirname(newDiskPath), { recursive: true, mode: 0o700 });
+      renameSync(oldDiskPath, newDiskPath);
+    }
     file.name = safeName;
+    file.relativePath = newRelative;
     file.modifiedAt = new Date().toISOString();
-    this.writeFiles(this.readFiles().map((item) => item.id === id ? file : item));
+    const updated = allFiles.map((item) => {
+      if (item.id === id) return file;
+      if (file.isFolder && item.relativePath && item.relativePath.startsWith(`${oldRelative}/`)) {
+        return { ...item, relativePath: `${newRelative}${item.relativePath.slice(oldRelative.length)}` };
+      }
+      return item;
+    });
+    this.writeFiles(updated);
     this.audit(file.isFolder ? 'folder.renamed' : 'file.renamed', user.id, id, safeName);
+    this.syncRecoveryMirrors(user.id);
     return file;
+  }
+
+  moveFile(user: AuthenticatedUser, id: string, targetParentId?: string | null) {
+    const file = this.findActiveFile(user, id);
+    const normalizedTarget = targetParentId || undefined;
+    if (normalizedTarget === file.id) throw new BadRequestException('Cannot move a folder into itself');
+    const allFiles = this.readFiles();
+    if (normalizedTarget) {
+      const targetFolder = allFiles.find((item) => item.id === normalizedTarget && item.isFolder);
+      if (!targetFolder || !this.canWriteToFolder(user, targetFolder)) {
+        throw new ForbiddenException('You cannot move items into the target folder');
+      }
+      if (file.isFolder) {
+        let cursor: string | undefined = targetFolder.parentId;
+        while (cursor) {
+          if (cursor === file.id) throw new BadRequestException('Cannot move a folder into one of its subfolders');
+          cursor = allFiles.find((item) => item.id === cursor)?.parentId;
+        }
+      }
+    }
+    this.assertNameAvailable(file.ownerId, file.name, file.id, normalizedTarget);
+    const oldRelative = file.relativePath ?? file.id;
+    const oldDiskPath = this.contentPath(file);
+    const newRelative = this.buildReadableRelativePath(allFiles, file.ownerId, file.name, normalizedTarget, user.username);
+    const newDiskPath = this.resolveStoragePath(newRelative);
+    if (oldDiskPath !== newDiskPath && existsSync(oldDiskPath)) {
+      mkdirSync(dirname(newDiskPath), { recursive: true, mode: 0o700 });
+      renameSync(oldDiskPath, newDiskPath);
+    }
+    file.parentId = normalizedTarget;
+    file.relativePath = newRelative;
+    file.modifiedAt = new Date().toISOString();
+    const updated = allFiles.map((item) => {
+      if (item.id === id) return file;
+      if (file.isFolder && item.relativePath && item.relativePath.startsWith(`${oldRelative}/`)) {
+        return { ...item, relativePath: `${newRelative}${item.relativePath.slice(oldRelative.length)}` };
+      }
+      return item;
+    });
+    this.writeFiles(updated);
+    this.audit(file.isFolder ? 'folder.moved' : 'file.moved', user.id, id, normalizedTarget ?? 'root');
+    this.syncRecoveryMirrors(user.id);
+    return file;
+  }
+
+  copyFile(user: AuthenticatedUser, id: string, targetParentId?: string | null, newName?: string) {
+    const source = this.findReadableFile(user, id, 'DOWNLOAD');
+    if (source.isFolder) throw new BadRequestException('Copying folders is not supported yet; copy individual files');
+    const normalizedTarget = targetParentId || undefined;
+    this.assertUploadParent(user, normalizedTarget);
+    const baseName = newName?.trim() ? this.safeName(newName) : this.safeName(`Copy of ${source.name}`);
+    this.assertNameAvailable(user.id, baseName, undefined, normalizedTarget);
+    this.familyStorage.assertCanStore(user.id, source.size);
+    const sourcePath = this.contentPath(source);
+    if (!existsSync(sourcePath)) throw new NotFoundException('File content not found');
+    const allFiles = this.readFiles();
+    const copyId = crypto.randomUUID();
+    const relativePath = this.buildReadableRelativePath(allFiles, user.id, baseName, normalizedTarget, user.username);
+    const copyRecord: NasFile = {
+      id: copyId,
+      name: baseName,
+      type: source.type,
+      size: source.size,
+      sha256: source.sha256 ?? this.hashFileSync(sourcePath),
+      source: source.source ?? 'web',
+      modifiedAt: new Date().toISOString(),
+      owner: user.displayName,
+      ownerId: user.id,
+      parentId: normalizedTarget,
+      relativePath,
+      shared: false,
+    };
+    const destinationPath = this.contentPath(copyRecord);
+    durableCopyFile(sourcePath, destinationPath);
+    this.writeFiles([copyRecord, ...allFiles]);
+    this.createMediaJob(copyRecord);
+    this.audit('file.copied', user.id, copyRecord.id, copyRecord.name);
+    this.syncRecoveryMirrors(user.id);
+    return copyRecord;
+  }
+
+  checkExistingFiles(
+    user: AuthenticatedUser,
+    items: Array<{ name: string; size: number; sha256?: string }>,
+    parentId?: string,
+  ) {
+    const owned = this.readFiles().filter((f) => !f.isFolder && f.ownerId === user.id);
+    const bySha = new Set(owned.map((f) => f.sha256).filter(Boolean));
+    const byNameSize = new Set(
+      owned
+        .filter((f) => (!parentId || f.parentId === parentId))
+        .map((f) => `${f.name.toLowerCase()}|${f.size}`),
+    );
+    const results = items.map((item) => {
+      const safe = sanitizePortableName(basename(item.name));
+      const matchedBySha = Boolean(item.sha256 && bySha.has(item.sha256.toLowerCase()));
+      const matchedByNameSize = Boolean(safe && byNameSize.has(`${safe.toLowerCase()}|${item.size}`));
+      return {
+        name: item.name,
+        exists: matchedBySha || matchedByNameSize,
+        matchReason: matchedBySha ? 'sha256' : matchedByNameSize ? 'name+size' : null,
+      };
+    });
+    return { results, existingCount: results.filter((r) => r.exists).length };
+  }
+
+  verifyBackups(
+    user: AuthenticatedUser,
+    items: Array<{ assetId?: string; fileName: string; sha256: string; size?: number }>,
+  ) {
+    const allFiles = this.readFiles();
+    let indexMutated = false;
+    const ownedFiles = allFiles.filter((file) => !file.isFolder && file.ownerId === user.id);
+    const bySha = new Map<string, NasFile>();
+
+    for (const file of ownedFiles) {
+      const diskPath = this.contentPath(file);
+      if (!existsSync(diskPath)) continue;
+      if (!file.sha256) {
+        file.sha256 = this.hashFileSync(diskPath);
+        indexMutated = true;
+      }
+      if (!bySha.has(file.sha256)) bySha.set(file.sha256, file);
+    }
+    if (indexMutated) this.writeFiles(allFiles);
+
+    const verified: Array<{ assetId?: string; fileName: string; sha256: string; nasFileId: string; nasPath: string; size: number }> = [];
+    const unverified: Array<{ assetId?: string; fileName: string; sha256: string; reason: string }> = [];
+
+    for (const item of items) {
+      const normalizedSha = item.sha256.trim().toLowerCase();
+      const match = bySha.get(normalizedSha);
+      if (!match) {
+        unverified.push({ assetId: item.assetId, fileName: item.fileName, sha256: normalizedSha, reason: 'Checksum not found on Home NAS' });
+        continue;
+      }
+      const diskPath = this.contentPath(match);
+      if (!existsSync(diskPath) || (item.size !== undefined && statSync(diskPath).size !== item.size)) {
+        unverified.push({ assetId: item.assetId, fileName: item.fileName, sha256: normalizedSha, reason: 'File size mismatch on disk' });
+        continue;
+      }
+      verified.push({
+        assetId: item.assetId,
+        fileName: item.fileName,
+        sha256: normalizedSha,
+        nasFileId: match.id,
+        nasPath: match.relativePath ?? match.name,
+        size: match.size,
+      });
+    }
+
+    const totalReclaimableBytes = verified.reduce((sum, item) => sum + item.size, 0);
+    this.audit('backup.phone_verified', user.id, '*', `verified=${verified.length};unverified=${unverified.length};bytes=${totalReclaimableBytes}`);
+    return { verified, unverified, totalReclaimableBytes };
+  }
+
+  backupCleanupSuggestions(user: AuthenticatedUser) {
+    const allFiles = this.readFiles();
+    let indexMutated = false;
+    const ownedFiles = allFiles.filter((file) => !file.isFolder && file.ownerId === user.id);
+    const foldersById = new Map(allFiles.filter((file) => file.isFolder && file.ownerId === user.id).map((folder) => [folder.id, folder]));
+
+    const bySha = new Map<string, NasFile[]>();
+    const mobileBackedUpFiles: Array<{ id: string; name: string; type: NasFile['type']; size: number; sha256: string; relativePath: string; modifiedAt: string }> = [];
+
+    for (const file of ownedFiles) {
+      const diskPath = this.contentPath(file);
+      if (!existsSync(diskPath)) continue;
+      if (!file.sha256) {
+        file.sha256 = this.hashFileSync(diskPath);
+        indexMutated = true;
+      }
+      const group = bySha.get(file.sha256) ?? [];
+      group.push(file);
+      bySha.set(file.sha256, group);
+
+      const parentFolderName = file.parentId ? foldersById.get(file.parentId)?.name.toLowerCase() : '';
+      const isMobileMedia = file.source === 'mobile-backup'
+        || parentFolderName === 'mobile backup'
+        || ['image', 'video'].includes(file.type);
+      if (isMobileMedia) {
+        mobileBackedUpFiles.push({
+          id: file.id,
+          name: file.name,
+          type: file.type,
+          size: file.size,
+          sha256: file.sha256,
+          relativePath: file.relativePath ?? file.name,
+          modifiedAt: file.modifiedAt,
+        });
+      }
+    }
+    if (indexMutated) this.writeFiles(allFiles);
+
+    const duplicateGroups: Array<{
+      sha256: string;
+      keep: { id: string; name: string; size: number; relativePath: string };
+      duplicates: Array<{ id: string; name: string; size: number; relativePath: string }>;
+      reclaimableBytes: number;
+    }> = [];
+
+    for (const [sha256, group] of bySha.entries()) {
+      if (group.length < 2) continue;
+      const sorted = [...group].sort((a, b) => a.modifiedAt.localeCompare(b.modifiedAt));
+      const [keep, ...duplicates] = sorted;
+      duplicateGroups.push({
+        sha256,
+        keep: { id: keep.id, name: keep.name, size: keep.size, relativePath: keep.relativePath ?? keep.name },
+        duplicates: duplicates.map((d) => ({ id: d.id, name: d.name, size: d.size, relativePath: d.relativePath ?? d.name })),
+        reclaimableBytes: duplicates.reduce((sum, d) => sum + d.size, 0),
+      });
+    }
+
+    const trashedOwned = this.readTrash().filter((item) => item.file.ownerId === user.id);
+    const duplicateFileCount = duplicateGroups.reduce((sum, g) => sum + g.duplicates.length, 0);
+    const duplicateReclaimableBytes = duplicateGroups.reduce((sum, g) => sum + g.reclaimableBytes, 0);
+    const trashReclaimableBytes = trashedOwned.reduce((sum, t) => sum + (t.file.size || 0), 0);
+    const totalVerifiedBackedUpBytes = mobileBackedUpFiles.reduce((sum, f) => sum + f.size, 0);
+
+    return {
+      generatedAt: new Date().toISOString(),
+      verifiedBackedUpCount: mobileBackedUpFiles.length,
+      totalVerifiedBackedUpBytes,
+      duplicateGroups,
+      duplicateFileCount,
+      duplicateReclaimableBytes,
+      trashCount: trashedOwned.length,
+      trashReclaimableBytes,
+      totalReclaimableOnNasBytes: duplicateReclaimableBytes + trashReclaimableBytes,
+      mobileBackedUpFiles: mobileBackedUpFiles.slice(0, 50),
+    };
+  }
+
+  cleanupDuplicates(user: AuthenticatedUser) {
+    const suggestions = this.backupCleanupSuggestions(user);
+    let movedToTrashCount = 0;
+    let reclaimedBytes = 0;
+    for (const group of suggestions.duplicateGroups) {
+      for (const dup of group.duplicates) {
+        this.trashFile(user, dup.id);
+        movedToTrashCount += 1;
+        reclaimedBytes += dup.size;
+      }
+    }
+    this.audit('files.duplicates_cleaned', user.id, '*', `count=${movedToTrashCount};bytes=${reclaimedBytes}`);
+    this.syncRecoveryMirrors(user.id);
+    return { movedToTrashCount, reclaimedBytes };
+  }
+
+  emptyTrash(user: AuthenticatedUser) {
+    const trashed = this.listTrash(user);
+    let deletedCount = 0;
+    let reclaimedBytes = 0;
+    for (const entry of trashed) {
+      this.permanentlyDeleteTrash(user, entry.file.id);
+      deletedCount += 1;
+      reclaimedBytes += entry.file.size || 0;
+    }
+    this.audit('trash.emptied', user.id, '*', `count=${deletedCount};bytes=${reclaimedBytes}`);
+    this.syncRecoveryMirrors(user.id);
+    return { deletedCount, reclaimedBytes };
+  }
+
+  storagePortability(user: AuthenticatedUser) {
+    const allFiles = this.readFiles();
+    const visibleFiles = user.role === Role.ADMIN
+      ? allFiles.filter((f) => !f.isFolder)
+      : allFiles.filter((f) => !f.isFolder && f.ownerId === user.id);
+
+    const uuidLike = /^[0-9a-f-]{36}\/[0-9a-f-]{36}$/i;
+    const legacyUuidCount = visibleFiles.filter((f) => !f.relativePath || uuidLike.test(f.relativePath)).length;
+    const readableCount = visibleFiles.length - legacyUuidCount;
+    const checksummedCount = visibleFiles.filter((f) => Boolean(f.sha256)).length;
+
+    const fsInfo = this.detectFilesystemPortability();
+    const readmePath = join(this.root, 'README_HOW_TO_ACCESS_YOUR_FILES.txt');
+    const catalogPath = join(this.root, 'OPEN_MY_FILES_OFFLINE.html');
+
+    return {
+      checkedAt: new Date().toISOString(),
+      singleDriveRoot: basename(this.root),
+      filesFolderName: 'files',
+      filesystem: fsInfo,
+      durableFsyncEnabled: true,
+      atomicMetadataEnabled: true,
+      portableFilenamesEnforced: true,
+      counts: {
+        totalFiles: visibleFiles.length,
+        humanReadableFiles: readableCount,
+        legacyUuidFiles: legacyUuidCount,
+        sha256ProtectedFiles: checksummedCount,
+      },
+      offlineArtifacts: {
+        readmeReady: existsSync(readmePath),
+        offlineCatalogReady: existsSync(catalogPath),
+      },
+      recommendation: !fsInfo.windowsReadable
+        ? 'This drive is formatted as Linux-only ext4. To unplug and read directly on Windows & Mac without drivers, format a fresh external HDD as exFAT (Windows + Mac + Pi) or NTFS (Windows + Pi) using scripts/mount-portable-drive.sh.'
+        : !fsInfo.journaled
+          ? 'exFAT is natively readable on Windows, Mac, and Raspberry Pi! Always use Safely Eject HDD (or wait 2 seconds after upload completes) before pulling the USB cable.'
+          : 'Drive filesystem is journaled and natively readable when plugged directly into a computer!',
+    };
+  }
+
+  verifyDiskIntegrity(user: AuthenticatedUser) {
+    const allFiles = this.readFiles();
+    const scope = user.role === Role.ADMIN
+      ? allFiles.filter((f) => !f.isFolder)
+      : allFiles.filter((f) => !f.isFolder && f.ownerId === user.id);
+
+    let indexUpdated = false;
+    let verifiedCount = 0;
+    const corrupted: Array<{ id: string; name: string; relativePath: string; expectedSha256: string; actualSha256: string }> = [];
+    const missing: Array<{ id: string; name: string; relativePath: string }> = [];
+
+    for (const file of scope) {
+      const diskPath = this.contentPath(file);
+      if (!existsSync(diskPath)) {
+        missing.push({ id: file.id, name: file.name, relativePath: file.relativePath ?? file.name });
+        continue;
+      }
+      const actualSha = this.hashFileSync(diskPath);
+      if (!file.sha256) {
+        file.sha256 = actualSha;
+        indexUpdated = true;
+        verifiedCount += 1;
+      } else if (file.sha256 !== actualSha) {
+        corrupted.push({
+          id: file.id,
+          name: file.name,
+          relativePath: file.relativePath ?? file.name,
+          expectedSha256: file.sha256,
+          actualSha256: actualSha,
+        });
+      } else {
+        verifiedCount += 1;
+      }
+    }
+
+    if (indexUpdated) this.writeFiles(allFiles);
+    this.refreshOfflinePortableCatalog();
+    const healthy = corrupted.length === 0 && missing.length === 0;
+    this.audit('storage.integrity_verified', user.id, '*', `healthy=${healthy};verified=${verifiedCount};corrupted=${corrupted.length};missing=${missing.length}`);
+
+    return {
+      checkedAt: new Date().toISOString(),
+      healthy,
+      checkedFiles: scope.length,
+      verifiedCount,
+      corrupted,
+      missing,
+    };
+  }
+
+  migrateToPortableReadablePaths(user: AuthenticatedUser) {
+    const allFiles = this.readFiles();
+    const uuidLike = /^[0-9a-f-]{36}\/[0-9a-f-]{36}$/i;
+    let migratedCount = 0;
+
+    for (const file of allFiles) {
+      if (file.isFolder) continue;
+      if (file.relativePath && !uuidLike.test(file.relativePath)) continue;
+      const oldPath = this.contentPath(file);
+      if (!existsSync(oldPath)) continue;
+      const newRelative = this.buildReadableRelativePath(allFiles, file.ownerId, file.name, file.parentId);
+      const newPath = this.resolveStoragePath(newRelative);
+      if (oldPath !== newPath && !existsSync(newPath)) {
+        durableCommitFile(oldPath, newPath);
+        file.relativePath = newRelative;
+        if (!file.sha256) file.sha256 = this.hashFileSync(newPath);
+        migratedCount += 1;
+      }
+    }
+
+    if (migratedCount > 0) {
+      this.writeFiles(allFiles);
+      this.syncRecoveryMirrors(user.id);
+    }
+    this.refreshOfflinePortableCatalog();
+    this.audit('storage.migrated_readable', user.id, '*', `migrated=${migratedCount}`);
+    return { migratedCount, portability: this.storagePortability(user) };
+  }
+
+  refreshOfflinePortableCatalog() {
+    try {
+      const files = this.readFiles().filter((f) => !f.isFolder);
+      const readme = [
+        '==============================================================',
+        '  MyNAS — YOUR PRIVATE CLOUD (DIRECT COMPUTER ACCESS GUIDE)',
+        '==============================================================',
+        '',
+        'All of your photos, videos, documents, and files are stored',
+        'as standard, unmodified files right inside the "files" folder:',
+        '',
+        '  files/<username>/<Folder>/<filename>',
+        '',
+        'You do NOT need the Raspberry Pi or any special software to',
+        'read, copy, or view your files on a Windows PC, Mac, or Linux.',
+        '',
+        '1. Open "OPEN_MY_FILES_OFFLINE.html" in any web browser for a',
+        '   clickable offline directory with SHA-256 verification info.',
+        '2. Or browse the "files" folder directly in File Explorer / Finder.',
+        '3. Do NOT delete the hidden ".nas-system" folder — it keeps your',
+        '   verified MyNAS recovery metadata so plugging this drive into',
+        '   your Raspberry Pi (or a replacement Pi) restores everything.',
+        '4. Always use "Safely Remove Hardware / Eject" on your PC or Mac',
+        '   before unplugging the USB drive to prevent data corruption.',
+        '',
+        `Last catalog sync: ${new Date().toISOString()}`,
+        `Total indexed files: ${files.length}`,
+        '',
+      ].join('\n');
+
+      const escHtml = (s: string) => s
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+      const rows = files.map((f) => {
+        const rel = (f.relativePath ?? f.id).split('/').map((seg) => encodeURIComponent(seg)).join('/');
+        return `<tr><td><a href="files/${rel}" target="_blank">${escHtml(f.name)}</a></td><td>${escHtml(f.owner)}</td><td><code>files/${escHtml(f.relativePath ?? f.id)}</code></td><td>${(f.size / 1024).toFixed(1)} KB</td><td>${escHtml(f.modifiedAt.slice(0, 10))}</td><td><code>${escHtml((f.sha256 ?? '').slice(0, 12))}</code></td></tr>`;
+      }).join('\n');
+
+      const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>MyNAS Offline File Catalog</title><style>body{font-family:system-ui,-apple-system,sans-serif;margin:24px;background:#f5f8fc;color:#162235}h1{margin:0 0 6px;color:#1976e9}p{color:#56657c;margin:0 0 18px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.05)}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #e6edf5;font-size:13px}th{background:#ebf4ff;color:#162235}a{color:#1976e9;font-weight:600;text-decoration:none}a:hover{text-decoration:underline}code{font-size:11px;background:#f0f4fa;padding:2px 5px;border-radius:4px}</style></head><body><h1>MyNAS — Direct Computer Access Catalog</h1><p>This single drive contains all your unmodified files inside <code>files/</code>. Updated ${escHtml(new Date().toISOString())} · ${files.length} files.</p><table><thead><tr><th>File</th><th>Owner</th><th>Path on Drive</th><th>Size</th><th>Modified</th><th>SHA-256</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No files stored yet.</td></tr>'}</tbody></table></body></html>\n`;
+
+      durableWriteText(join(this.root, 'README_HOW_TO_ACCESS_YOUR_FILES.txt'), readme, 0o644);
+      durableWriteText(join(this.root, 'OPEN_MY_FILES_OFFLINE.html'), html, 0o644);
+    } catch {
+      // Never block file operations if root catalog cannot be written
+    }
+  }
+
+  private detectFilesystemPortability() {
+    if (process.platform === 'win32') {
+      return { type: 'ntfs', windowsReadable: true, macReadable: true, linuxReadable: true, journaled: true };
+    }
+    if (process.platform === 'linux') {
+      const res = spawnSync('findmnt', ['-n', '-o', 'FSTYPE', '--target', this.root], { encoding: 'utf8', timeout: 3_000, windowsHide: true });
+      const fsType = (res.stdout || '').trim().toLowerCase() || 'unknown';
+      if (fsType === 'exfat') {
+        return { type: 'exfat', windowsReadable: true, macReadable: true, linuxReadable: true, journaled: false };
+      }
+      if (fsType === 'ntfs' || fsType === 'ntfs3' || fsType === 'fuseblk') {
+        return { type: fsType, windowsReadable: true, macReadable: true, linuxReadable: true, journaled: true };
+      }
+      if (fsType === 'vfat' || fsType === 'fat32') {
+        return { type: fsType, windowsReadable: true, macReadable: true, linuxReadable: true, journaled: false };
+      }
+      return { type: fsType, windowsReadable: false, macReadable: false, linuxReadable: true, journaled: fsType === 'ext4' || fsType === 'btrfs' || fsType === 'xfs' };
+    }
+    return { type: process.platform, windowsReadable: true, macReadable: true, linuxReadable: true, journaled: true };
+  }
+
+  listUserShares(user: AuthenticatedUser) {
+    const filesById = new Map(this.readFiles().map((file) => [file.id, file]));
+    return this.readShares()
+      .filter((share) => share.ownerId === user.id)
+      .map((share) => {
+        const file = filesById.get(share.fileId);
+        return {
+          ...this.publicManagementShare(share),
+          fileName: file?.name ?? '(Deleted file)',
+          fileType: file?.type ?? 'other',
+          active: this.isShareActive(share) && Boolean(file),
+        };
+      });
+  }
+
+  previewFile(user: AuthenticatedUser, id: string) {
+    const file = this.findReadableFile(user, id, 'VIEW');
+    if (file.isFolder) throw new BadRequestException('Folders cannot be previewed');
+    const contentPath = this.contentPath(file);
+    if (!existsSync(contentPath)) throw new NotFoundException('File content not found');
+    const mimeType = this.guessContentType(file.name, file.type);
+    this.audit('file.previewed', user.id, id, file.name);
+    return { file, mimeType, stream: createReadStream(contentPath) };
   }
 
   snapshotFile(user: AuthenticatedUser, id: string) {
@@ -693,10 +1255,13 @@ export class NasService {
     return { file, stream: createReadStream(contentPath) };
   }
 
-  mediaStream(user: AuthenticatedUser, id: string, range?: string) {
+  mediaStream(user: AuthenticatedUser, id: string, range?: string, quality: 'auto' | '720p' | 'original' = 'auto') {
     const file = this.findReadableFile(user, id, 'VIEW');
     if (!['video', 'audio'].includes(file.type)) throw new BadRequestException('Only video and audio files can be streamed');
-    const contentPath = this.contentPath(file);
+    const transcodeFile = this.transcodePath(file.id);
+    const transcodeAvailable = file.type === 'video' && existsSync(transcodeFile);
+    const useTranscode = transcodeAvailable && quality !== 'original';
+    const contentPath = useTranscode ? transcodeFile : this.contentPath(file);
     if (!existsSync(contentPath)) throw new NotFoundException('Media content not found');
     const total = statSync(contentPath).size;
     let start = 0;
@@ -710,12 +1275,22 @@ export class NasService {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= total) throw new BadRequestException('Requested byte range is invalid');
       end = Math.min(end, total - 1);
     }
-    this.audit('media.streamed', user.id, id, `${start}-${end}/${total}`);
-    return { file, stream: createReadStream(contentPath, { start, end }), total, start, end, partial: Boolean(range) };
+    this.audit('media.streamed', user.id, id, `${start}-${end}/${total};quality=${useTranscode ? '720p' : 'original'}`);
+    return {
+      file,
+      mimeType: useTranscode ? 'video/mp4' : this.guessContentType(file.name, file.type),
+      stream: createReadStream(contentPath, { start, end }),
+      total,
+      start,
+      end,
+      partial: Boolean(range),
+      activeQuality: useTranscode ? '720p' : 'original',
+      transcodeAvailable,
+    };
   }
 
   trashFile(user: AuthenticatedUser, id: string) {
-    const file = this.findActiveFile(user, id);
+    const file = this.findModifiableFile(user, id, 'delete');
     const source = this.contentPath(file);
     const destination = this.trashContentPath(file);
     if (!existsSync(source)) throw new NotFoundException(file.isFolder ? 'Folder content not found' : 'File content not found');
@@ -736,17 +1311,23 @@ export class NasService {
 
   restoreTrash(user: AuthenticatedUser, id: string) {
     const trashed = this.findTrashedFile(user, id);
-    this.assertNameAvailable(trashed.file.ownerId, trashed.file.name);
+    const allFiles = this.readFiles();
+    const parentStillExists = trashed.file.parentId && allFiles.some((item) => item.id === trashed.file.parentId && item.isFolder);
+    const restoredParentId = parentStillExists ? trashed.file.parentId : undefined;
+    this.assertNameAvailable(trashed.file.ownerId, trashed.file.name, undefined, restoredParentId);
     const source = this.trashContentPath(trashed.file);
+    trashed.file.parentId = restoredParentId;
+    trashed.file.relativePath = this.buildReadableRelativePath(allFiles, trashed.file.ownerId, trashed.file.name, restoredParentId, user.username);
     const destination = this.contentPath(trashed.file);
     if (!existsSync(source)) throw new NotFoundException(trashed.file.isFolder ? 'Trashed folder content not found' : 'Trashed file content not found');
-    if (existsSync(destination)) throw new ConflictException('A file with this identifier already exists');
+    if (existsSync(destination)) throw new ConflictException('A file with this path already exists');
     mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
     renameSync(source, destination);
     trashed.file.modifiedAt = new Date().toISOString();
-    this.writeFiles([trashed.file, ...this.readFiles()]);
+    this.writeFiles([trashed.file, ...allFiles]);
     this.writeTrash(this.readTrash().filter((item) => item.file.id !== id));
     this.audit(trashed.file.isFolder ? 'folder.restored' : 'file.restored', user.id, id, trashed.file.name);
+    this.syncRecoveryMirrors(user.id);
     return trashed.file;
   }
 
@@ -890,7 +1471,8 @@ export class NasService {
 
   private writeFiles(files: NasFile[]) {
     this.assertDataRootMounted();
-    writeFileSync(this.indexPath, `${JSON.stringify(files, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.indexPath, files, 0o600);
+    this.refreshOfflinePortableCatalog();
   }
 
   private readTrash(): TrashedFile[] {
@@ -899,7 +1481,7 @@ export class NasService {
 
   private writeTrash(files: TrashedFile[]) {
     this.assertDataRootMounted();
-    writeFileSync(this.trashIndexPath, `${JSON.stringify(files, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.trashIndexPath, files, 0o600);
   }
 
   private readFavorites(): Favorite[] {
@@ -908,7 +1490,7 @@ export class NasService {
 
   private writeFavorites(favorites: Favorite[]) {
     this.assertDataRootMounted();
-    writeFileSync(this.favoritesPath, `${JSON.stringify(favorites, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.favoritesPath, favorites, 0o600);
   }
 
   private readShares(): FileShare[] {
@@ -916,7 +1498,7 @@ export class NasService {
   }
 
   private writeShares(shares: FileShare[]) {
-    writeFileSync(this.sharesPath, `${JSON.stringify(shares, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.sharesPath, shares, 0o600);
   }
 
   private readFamilyShares(): FamilyShare[] {
@@ -924,7 +1506,7 @@ export class NasService {
   }
 
   private writeFamilyShares(shares: FamilyShare[]) {
-    writeFileSync(this.familySharesPath, `${JSON.stringify(shares, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.familySharesPath, shares, 0o600);
   }
 
   private readVersions(): FileVersion[] {
@@ -932,7 +1514,7 @@ export class NasService {
   }
 
   private writeVersions(versions: FileVersion[]) {
-    writeFileSync(this.versionsPath, `${JSON.stringify(versions, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.versionsPath, versions, 0o600);
   }
 
   private versionLimit() {
@@ -949,7 +1531,7 @@ export class NasService {
   }
 
   private writeFolderPermissions(permissions: FolderPermission[]) {
-    writeFileSync(this.folderPermissionsPath, `${JSON.stringify(permissions, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.folderPermissionsPath, permissions, 0o600);
   }
 
   private readMediaJobs(): MediaJob[] {
@@ -957,7 +1539,7 @@ export class NasService {
   }
 
   private writeMediaJobs(jobs: MediaJob[]) {
-    writeFileSync(this.mediaJobsPath, `${JSON.stringify(jobs, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.mediaJobsPath, jobs, 0o600);
   }
 
   private readUploadSessions(): UploadSession[] {
@@ -965,7 +1547,7 @@ export class NasService {
   }
 
   private writeUploadSessions(sessions: UploadSession[]) {
-    writeFileSync(this.uploadSessionsPath, `${JSON.stringify(sessions, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.uploadSessionsPath, sessions, 0o600);
   }
 
   private activateScannedUpload(user: AuthenticatedUser, session: UploadSession, source: QuarantinedItem['source'], type?: NasFile['type']) {
@@ -989,12 +1571,29 @@ export class NasService {
       throw new ForbiddenException('Upload was quarantined by the malware scanner');
     }
     const fileId = crypto.randomUUID();
-    const file: NasFile = { id: fileId, name: session.name, size: session.expectedSize, type: type ?? this.detectType(session.name, session.mimeType), modifiedAt: new Date().toISOString(), owner: session.owner, ownerId: session.ownerId, parentId: session.parentId, relativePath: `${session.ownerId}/${fileId}`, shared: false };
+    const allFiles = this.readFiles();
+    const relativePath = this.buildReadableRelativePath(allFiles, session.ownerId, session.name, session.parentId, user.username);
+    const sha256 = this.hashFileSync(temporaryPath);
+    const parentFolder = session.parentId ? allFiles.find((f) => f.id === session.parentId && f.isFolder) : undefined;
+    const uploadSource: NasFile['source'] = parentFolder?.name.toLowerCase() === 'mobile backup' ? 'mobile-backup' : 'web';
+    const file: NasFile = {
+      id: fileId,
+      name: session.name,
+      size: session.expectedSize,
+      sha256,
+      source: uploadSource,
+      type: type ?? this.detectType(session.name, session.mimeType),
+      modifiedAt: new Date().toISOString(),
+      owner: session.owner,
+      ownerId: session.ownerId,
+      parentId: session.parentId,
+      relativePath,
+      shared: false,
+    };
     const destination = this.contentPath(file);
-    mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
-    renameSync(temporaryPath, destination);
+    durableCommitFile(temporaryPath, destination);
     try {
-      this.writeFiles([file, ...this.readFiles()]);
+      this.writeFiles([file, ...allFiles]);
     } catch (error) {
       renameSync(destination, temporaryPath);
       throw error;
@@ -1003,6 +1602,7 @@ export class NasService {
     this.familyStorage.release(session.id);
     this.createMediaJob(file, session.mimeType);
     this.audit('file.uploaded', user.id, file.id, file.name);
+    this.syncRecoveryMirrors(user.id);
     return file;
   }
 
@@ -1030,11 +1630,57 @@ export class NasService {
 
   private contentPath(file: NasFile) {
     this.assertDataRootMounted();
-    const relative = file.relativePath ?? file.id;
+    return this.resolveStoragePath(file.relativePath ?? file.id);
+  }
+
+  private resolveStoragePath(relative: string) {
     const path = resolve(this.filesRoot, relative);
     const prefix = `${this.filesRoot}${process.platform === 'win32' ? '\\' : '/'}`;
     if (!path.startsWith(prefix)) throw new ForbiddenException('Invalid storage path');
     return path;
+  }
+
+  private buildReadableRelativePath(allFiles: NasFile[], ownerId: string, name: string, parentId?: string, fallbackUsername?: string) {
+    const safeItemName = this.safeName(name);
+    if (parentId) {
+      const parent = allFiles.find((item) => item.id === parentId && item.isFolder);
+      if (parent?.relativePath && !parent.relativePath.includes('..')) {
+        return `${parent.relativePath}/${safeItemName}`;
+      }
+    }
+    const ownerFolder = this.resolveOwnerFolderName(ownerId, fallbackUsername);
+    const segments: string[] = [];
+    let cursor = parentId;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const folder = allFiles.find((item) => item.id === cursor && item.isFolder);
+      if (!folder) break;
+      segments.unshift(this.safeName(folder.name));
+      cursor = folder.parentId;
+    }
+    return [ownerFolder, ...segments, safeItemName].join('/');
+  }
+
+  private resolveOwnerFolderName(ownerId: string, fallbackUsername?: string) {
+    let username = fallbackUsername;
+    try {
+      if (typeof this.authService?.getUser === 'function') {
+        username = this.authService.getUser(ownerId).username;
+      }
+    } catch {
+      // Fallback safely when authService is stubbed in unit tests
+    }
+    const raw = (username || ownerId).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+    return raw || ownerId;
+  }
+
+  private hashFileSync(filePath: string) {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  }
+
+  private transcodePath(fileId: string) {
+    return join(this.transcodesRoot, `${fileId}-720p.mp4`);
   }
 
   private trashContentPath(file: NasFile) {
@@ -1172,24 +1818,88 @@ export class NasService {
     const job = this.readMediaJobs().find((item) => item.fileId === fileId);
     if (!job || job.state !== 'pending') return;
     this.updateMediaJob(fileId, { state: 'processing', error: undefined });
-    if (job.category !== 'image' || !this.isThumbnailSupported(job.mimeType, fileId)) {
-      this.updateMediaJob(fileId, { state: 'completed', outcome: 'unsupported' });
+    const file = this.readFiles().find((item) => item.id === fileId);
+    if (!file) {
+      this.updateMediaJob(fileId, { state: 'failed', error: 'File not found' });
       return;
     }
-    try {
-      // Load Sharp only when a supported image is processed so uploads remain usable without it.
-      const sharp = require('sharp') as typeof import('sharp');
-      const file = this.readFiles().find((item) => item.id === fileId);
-      if (!file) throw new NotFoundException('File not found');
-      const source = readFileSync(this.contentPath(file));
-      const temporaryPath = join(this.thumbnailsRoot, `${fileId}.${crypto.randomUUID()}.tmp`);
-      const thumbnailPath = join(this.thumbnailsRoot, `${fileId}.jpg`);
-      await sharp(source).rotate().resize(512, 512, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(temporaryPath);
-      renameSync(temporaryPath, thumbnailPath);
-      this.updateMediaJob(fileId, { state: 'completed', outcome: 'thumbnail-generated' });
-    } catch (error) {
-      this.updateMediaJob(fileId, { state: 'failed', error: error instanceof Error ? error.message.slice(0, 240) : 'Thumbnail processing failed' });
+
+    if (job.category === 'image' && this.isThumbnailSupported(job.mimeType, fileId)) {
+      try {
+        const sharp = require('sharp') as typeof import('sharp');
+        const source = readFileSync(this.contentPath(file));
+        const temporaryPath = join(this.thumbnailsRoot, `${fileId}.${crypto.randomUUID()}.tmp`);
+        const thumbnailPath = join(this.thumbnailsRoot, `${fileId}.jpg`);
+        await sharp(source).rotate().resize(512, 512, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(temporaryPath);
+        renameSync(temporaryPath, thumbnailPath);
+        this.updateMediaJob(fileId, { state: 'completed', outcome: 'thumbnail-generated', hasThumbnail: true });
+      } catch (error) {
+        this.updateMediaJob(fileId, { state: 'failed', error: error instanceof Error ? error.message.slice(0, 240) : 'Thumbnail processing failed' });
+      }
+      return;
     }
+
+    if (job.category === 'video') {
+      await this.processVideoMediaJob(file);
+      return;
+    }
+
+    this.updateMediaJob(fileId, { state: 'completed', outcome: 'unsupported' });
+  }
+
+  private async processVideoMediaJob(file: NasFile) {
+    const ffmpegBin = process.env.MYNAS_FFMPEG_PATH?.trim() || 'ffmpeg';
+    const check = spawnSync(ffmpegBin, ['-version'], { stdio: 'ignore', timeout: 3_000, windowsHide: true });
+    if (check.error || check.status !== 0) {
+      this.updateMediaJob(file.id, { state: 'completed', outcome: 'ffmpeg-unavailable', hasThumbnail: false, transcodeReady: false });
+      return;
+    }
+
+    const sourcePath = this.contentPath(file);
+    if (!existsSync(sourcePath)) {
+      this.updateMediaJob(file.id, { state: 'failed', error: 'Source video missing' });
+      return;
+    }
+
+    let hasThumbnail = false;
+    const thumbTmp = join(this.thumbnailsRoot, `${file.id}.${crypto.randomUUID()}.tmp.jpg`);
+    const thumbFinal = join(this.thumbnailsRoot, `${file.id}.jpg`);
+    const thumbOk = await this.runFfmpeg(ffmpegBin, ['-y', '-ss', '00:00:01', '-i', sourcePath, '-vframes', '1', '-vf', 'scale=512:-2', thumbTmp]);
+    if (thumbOk && existsSync(thumbTmp)) {
+      renameSync(thumbTmp, thumbFinal);
+      hasThumbnail = true;
+    } else {
+      rmSync(thumbTmp, { force: true });
+    }
+
+    const proxyTmp = join(this.transcodesRoot, `${file.id}.${crypto.randomUUID()}.tmp.mp4`);
+    const proxyFinal = this.transcodePath(file.id);
+    const transcodeOk = await this.runFfmpeg(ffmpegBin, [
+      '-y', '-i', sourcePath,
+      '-vf', "scale='min(1280,iw)':-2",
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-maxrate', '2500k', '-bufsize', '5000k',
+      '-c:a', 'aac', '-b:a', '128k',
+      '-movflags', '+faststart',
+      proxyTmp,
+    ]);
+
+    if (transcodeOk && existsSync(proxyTmp)) {
+      renameSync(proxyTmp, proxyFinal);
+      this.updateMediaJob(file.id, { state: 'completed', outcome: 'video-transcoded', hasThumbnail, transcodeReady: true });
+    } else {
+      rmSync(proxyTmp, { force: true });
+      this.updateMediaJob(file.id, { state: 'completed', outcome: hasThumbnail ? 'thumbnail-generated' : 'unsupported', hasThumbnail, transcodeReady: false });
+    }
+  }
+
+  private runFfmpeg(bin: string, args: string[]): Promise<boolean> {
+    return new Promise((resolveDone) => {
+      const child = spawn(bin, args, { stdio: 'ignore', windowsHide: true });
+      const timer = setTimeout(() => { child.kill(); resolveDone(false); }, 10 * 60 * 1000);
+      timer.unref();
+      child.on('error', () => { clearTimeout(timer); resolveDone(false); });
+      child.on('close', (code) => { clearTimeout(timer); resolveDone(code === 0); });
+    });
   }
 
   private updateMediaJob(fileId: string, update: Partial<MediaJob>) {
@@ -1198,6 +1908,42 @@ export class NasService {
     if (!job) return;
     Object.assign(job, update, { updatedAt: new Date().toISOString() });
     this.writeMediaJobs(jobs);
+  }
+
+  private findModifiableFile(user: AuthenticatedUser, id: string, action: 'rename' | 'delete') {
+    const file = this.readFiles().find((item) => item.id === id);
+    if (!file) throw new NotFoundException('File not found');
+    if (this.canAccess(user, file)) return file;
+    const perm = this.effectiveFolderPermission(user.id, file);
+    if ((action === 'rename' && perm?.canRename) || (action === 'delete' && perm?.canDelete)) {
+      return file;
+    }
+    this.audit('file.access_denied', user.id, file.id, file.name);
+    throw new ForbiddenException('You do not have permission to modify this file');
+  }
+
+  private guessContentType(name: string, type: NasFile['type']) {
+    const ext = extname(name).toLowerCase();
+    const map: Record<string, string> = {
+      '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+      '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
+      '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg',
+      '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
+      '.json': 'application/json; charset=utf-8', '.csv': 'text/csv; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+    };
+    if (map[ext]) return map[ext];
+    if (type === 'video') return 'video/mp4';
+    if (type === 'audio') return 'audio/mpeg';
+    if (type === 'image') return 'image/jpeg';
+    return 'application/octet-stream';
+  }
+
+  private syncRecoveryMirrors(actorId: string) {
+    try {
+      this.recoveryService?.syncMetadataMirrors(actorId);
+    } catch {
+      // Never block user file operations if secondary mirror is temporarily unavailable.
+    }
   }
 
   private findActiveFile(user: AuthenticatedUser, id: string) {
@@ -1315,9 +2061,9 @@ export class NasService {
 
   private safeName(name: string) {
     if (name.includes('/') || name.includes('\\')) throw new BadRequestException('File names cannot contain paths');
-    const safeName = basename(name).replace(/[\x00-\x1f<>:"|?*]/g, '_').trim();
-    if (!safeName || safeName === '.' || safeName === '..') throw new BadRequestException('Invalid file name');
-    return safeName.slice(0, 180);
+    const safeName = sanitizePortableName(basename(name));
+    if (!safeName) throw new BadRequestException('Invalid file name');
+    return safeName;
   }
 
   private detectType(name: string, mimeType?: string): NasFile['type'] {

@@ -1,0 +1,13 @@
+[
+  {
+    "id": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "username": "ui-admin",
+    "displayName": "ui-admin",
+    "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$cAor9zzlRMwCz8TGxeGHPw$UWwzbq0E9/uHTXaaBrvGVLeO5FB0l/fTeHwYjW0SVYg",
+    "role": "ADMIN",
+    "enabled": true,
+    "passwordSetupRequired": false,
+    "createdAt": "2026-12-14T09:08:06.573Z",
+    "sessionVersion": 0
+  }
+]

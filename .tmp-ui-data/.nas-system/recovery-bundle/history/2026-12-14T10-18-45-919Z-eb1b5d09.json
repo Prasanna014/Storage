@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "bundleId": "eb1b5d09-4430-496a-8c0a-e057c5181736",
+  "createdAt": "2026-12-14T10:18:45.919Z",
+  "applianceName": "MyNAS Home",
+  "artifactChecksums": {
+    "users": "7cc98e29c6ec9959f3660f9079c45e44df89cf6a754e27828b203aee21508097",
+    "files": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "favorites": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "shares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "familyShares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "folderPermissions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "quotas": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "versions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "storageManifest": "9baeba7926f7e01b55a2b638f989847bc8afb5fcb162c0d46485bcb74a0b43b4"
+  },
+  "counts": {
+    "users": 1,
+    "files": 0,
+    "folders": 0,
+    "trash": 0,
+    "shares": 0,
+    "familyShares": 0,
+    "quotas": 0
+  },
+  "artifacts": {
+    "users": [
+      {
+        "id": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "username": "ui-admin",
+        "displayName": "ui-admin",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$cAor9zzlRMwCz8TGxeGHPw$UWwzbq0E9/uHTXaaBrvGVLeO5FB0l/fTeHwYjW0SVYg",
+        "role": "ADMIN",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdAt": "2026-12-14T09:08:06.573Z",
+        "sessionVersion": 0
+      }
+    ],
+    "files": [],
+    "trash": [],
+    "favorites": [],
+    "shares": [],
+    "familyShares": [],
+    "folderPermissions": [],
+    "quotas": [],
+    "versions": [],
+    "storageManifest": {
+      "schemaVersion": 1,
+      "storageId": "23cb7ac8-ef3a-4243-af76-89c6a37c8fe2",
+      "rootBasename": ".tmp-ui-data",
+      "filesystem": {
+        "device": "1794800302",
+        "uuid": null
+      },
+      "registeredAt": "2026-12-14T09:08:06.304Z",
+      "lastSeenAt": "2026-12-14T09:53:45.714Z"
+    }
+  },
+  "bundleSha256": "934dcf6e27f9718ede5d2295e89a9849afabf6791ce1819d7599540c44193903"
+}

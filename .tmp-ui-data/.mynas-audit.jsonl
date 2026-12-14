@@ -1,0 +1,54 @@
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:15.654Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:31.252Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:33.340Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:34.439Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:35.257Z"}
+{"event":"favorites.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:35.856Z"}
+{"event":"trash.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:36.435Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:09:54.374Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:09:57.130Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:10:01.591Z"}
+{"event":"device.status_viewed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"6db8f629bf10b5fbeea4a452836be18d","name":"not configured","at":"2026-12-14T09:10:01.599Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:10:01.605Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:10:02.712Z"}
+{"event":"device.status_viewed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"6db8f629bf10b5fbeea4a452836be18d","name":"not configured","at":"2026-12-14T09:10:02.720Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:10:02.726Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:19:16.352Z"}
+{"event":"device.status_viewed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"6db8f629bf10b5fbeea4a452836be18d","name":"not configured","at":"2026-12-14T09:19:16.360Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:19:16.371Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:19:17.059Z"}
+{"event":"device.status_viewed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"6db8f629bf10b5fbeea4a452836be18d","name":"not configured","at":"2026-12-14T09:19:17.066Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:19:17.070Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:19:17.543Z"}
+{"event":"device.status_viewed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"6db8f629bf10b5fbeea4a452836be18d","name":"not configured","at":"2026-12-14T09:19:17.551Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:19:17.557Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:19:18.910Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:21:35.369Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:21:53.153Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:21:56.738Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:21:57.537Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:21:59.161Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:22:04.288Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:26:01.803Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:26:33.887Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:26:37.994Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:49:07.113Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:49:25.638Z"}
+{"event":"storage.health_checked","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"23cb7ac8-ef3a-4243-af76-89c6a37c8fe2","name":"connected","at":"2026-12-14T09:50:36.811Z"}
+{"event":"backup.jobs_listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:50:36.865Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:51:37.367Z"}
+{"event":"recovery.metadata_synced","userId":"system","fileId":"d3fb1cd5-616e-4e0e-b221-5234c8e11145","name":"mirrors=hdd,pi-local;sha256=9ec7a510b75d","at":"2026-12-14T09:53:45.787Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T09:54:34.676Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"8ab29e1f-5092-4654-8366-52589567c879","name":"mirrors=hdd,pi-local;sha256=56b35b24e7b8","at":"2026-12-14T09:58:45.840Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"d074cbcf-df3c-42b5-88fd-e33dfca28eb2","name":"mirrors=hdd,pi-local;sha256=363516a0c96b","at":"2026-12-14T10:03:45.885Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"dd8d1f12-bed4-4f6f-9d5f-3182c1be347a","name":"mirrors=hdd,pi-local;sha256=72a09936580b","at":"2026-12-14T10:08:45.909Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"b3f48a58-3e9f-4c05-9711-5c949e03cf73","name":"mirrors=hdd,pi-local;sha256=a339e04fa0d7","at":"2026-12-14T10:13:46.334Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"eb1b5d09-4430-496a-8c0a-e057c5181736","name":"mirrors=hdd,pi-local;sha256=934dcf6e27f9","at":"2026-12-14T10:18:45.961Z"}
+{"event":"recovery.metadata_synced","userId":"system","fileId":"fdd96ce7-3e1c-46d3-86f0-cc51a1514060","name":"mirrors=hdd,pi-local;sha256=c3974eb74248","at":"2026-12-14T10:22:00.128Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"074de6ed-6f5f-4414-ad5d-a02b951eeaf7","name":"mirrors=hdd,pi-local;sha256=063831e38216","at":"2026-12-14T10:27:00.459Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"c1400a1d-9bf6-4d59-a420-499bcabeaff9","name":"mirrors=hdd,pi-local;sha256=ce6e3b4cea30","at":"2026-12-14T10:53:52.555Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"5d6c440f-2fd4-4268-ac84-6dbdae8f921e","name":"mirrors=hdd,pi-local;sha256=a6e54d77d6a1","at":"2026-12-14T10:58:49.481Z"}
+{"event":"recovery.metadata_synced","userId":"system","fileId":"408b08e9-3e78-4bf4-8c26-78650950d86b","name":"mirrors=hdd,pi-local;sha256=ad3e27275203","at":"2026-12-14T11:02:01.254Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T11:04:49.948Z"}
+{"event":"recovery.metadata_synced","userId":"system","fileId":"f5647d7f-429c-4ce3-8e86-27f456f4adc2","name":"mirrors=hdd,pi-local;sha256=930dfc60164d","at":"2026-12-14T11:07:48.990Z"}
+{"event":"file.listed","userId":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","fileId":"*","name":"all","at":"2026-12-14T11:09:17.878Z"}

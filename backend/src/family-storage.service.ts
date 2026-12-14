@@ -1,8 +1,9 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
-import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statfsSync } from 'fs';
 import { join, resolve } from 'path';
 import { ManagedUser, AuthService } from './auth.service';
 import { Role } from './auth.types';
+import { durableWriteJson } from './durable-fs';
 
 interface QuotaRecord {
   userId: string;
@@ -138,5 +139,5 @@ export class FamilyStorageService {
   private readQuotas() { return this.readJson<QuotaRecord[]>(this.quotasPath, []); }
   private readReservations() { return this.readJson<Reservation[]>(this.reservationsPath, []); }
   private readJson<T>(path: string, fallback: T) { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as T : fallback; }
-  private writeJson(path: string, value: unknown) { writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 }); }
+  private writeJson(path: string, value: unknown) { durableWriteJson(path, value, 0o600); }
 }

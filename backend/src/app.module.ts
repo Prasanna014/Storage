@@ -4,12 +4,20 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
+import { BackupProgressController } from './backup-progress.controller';
+import { BackupProgressService } from './backup-progress.service';
 import { DatabaseService } from './database.service';
 import { DatabaseController } from './database.controller';
 import { FamilyStorageController } from './family-storage.controller';
 import { FamilyStorageService } from './family-storage.service';
+import { HardwareHealthController } from './hardware-health.controller';
+import { HardwareHealthService } from './hardware-health.service';
 import { NasController } from './nas.controller';
 import { NasService } from './nas.service';
+import { OnboardingController } from './onboarding.controller';
+import { OnboardingService } from './onboarding.service';
+import { RecoveryController } from './recovery.controller';
+import { RecoveryService } from './recovery.service';
 import { StorageSecurityController } from './storage-security.controller';
 import { StorageSecurityService } from './storage-security.service';
 import { StorageManagerController } from './storage-manager.controller';
@@ -20,7 +28,33 @@ import { UsersController } from './users.controller';
 
 @Module({
   imports: [JwtModule.registerAsync({ useFactory: () => ({ secret: process.env.JWT_SECRET, signOptions: { expiresIn: '1h' } }) })],
-  controllers: [NasController, AuthController, UsersController, StorageSecurityController, StorageManagerController, FamilyStorageController, NotificationsController, DatabaseController],
-  providers: [DatabaseService, NasService, AuthService, FamilyStorageService, StorageSecurityService, StorageManagerService, NotificationsService, { provide: APP_GUARD, useClass: AuthGuard }],
+  controllers: [
+    NasController,
+    AuthController,
+    UsersController,
+    StorageSecurityController,
+    StorageManagerController,
+    FamilyStorageController,
+    NotificationsController,
+    DatabaseController,
+    RecoveryController,
+    OnboardingController,
+    HardwareHealthController,
+    BackupProgressController,
+  ],
+  providers: [
+    DatabaseService,
+    RecoveryService,
+    NasService,
+    AuthService,
+    FamilyStorageService,
+    StorageSecurityService,
+    StorageManagerService,
+    NotificationsService,
+    OnboardingService,
+    HardwareHealthService,
+    BackupProgressService,
+    { provide: APP_GUARD, useClass: AuthGuard },
+  ],
 })
 export class AppModule {}

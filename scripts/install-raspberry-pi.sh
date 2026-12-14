@@ -4,6 +4,7 @@ set -euo pipefail
 INSTALL_ROOT="${MYNAS_INSTALL_ROOT:-/opt/mynas}"
 DATA_ROOT="${MYNAS_DATA_ROOT:-/mnt/mynas-data}"
 BACKUP_ROOT="${MYNAS_BACKUP_ROOT:-/mnt/mynas-backups}"
+PI_METADATA_MIRROR="${MYNAS_LOCAL_METADATA_BACKUP_ROOT:-/var/lib/mynas/metadata-backup}"
 ENV_ROOT="/etc/mynas"
 SERVICE_NAME="mynas"
 REQUIRE_MOUNTED_STORAGE=true
@@ -49,8 +50,13 @@ if ! id -u mynas >/dev/null 2>&1; then
   useradd --system --home "${INSTALL_ROOT}" --shell /usr/sbin/nologin mynas
 fi
 
-install -d -o mynas -g mynas -m 0750 "${INSTALL_ROOT}" "${DATA_ROOT}/files" "${DATA_ROOT}/.nas-system"
-chown mynas:mynas "${DATA_ROOT}" "${DATA_ROOT}/files" "${DATA_ROOT}/.nas-system"
+install -d -o mynas -g mynas -m 0750 "${INSTALL_ROOT}" "${PI_METADATA_MIRROR}" "${PI_METADATA_MIRROR}/history"
+mkdir -p "${DATA_ROOT}/files" "${DATA_ROOT}/.nas-system"
+# On exFAT/NTFS portable drives, uid/gid are set via mount options; chown applies to POSIX filesystems like ext4.
+DATA_FS="$(findmnt -n -o FSTYPE --target "${DATA_ROOT}" 2>/dev/null || true)"
+if [[ "${DATA_FS}" != "exfat" && "${DATA_FS}" != "ntfs" && "${DATA_FS}" != "ntfs3" && "${DATA_FS}" != "fuseblk" && "${DATA_FS}" != "vfat" ]]; then
+  chown mynas:mynas "${DATA_ROOT}" "${DATA_ROOT}/files" "${DATA_ROOT}/.nas-system"
+fi
 tar --exclude='backend/node_modules' --exclude='backend/dist' -C "${REPOSITORY_ROOT}" -cf - backend frontend | tar -C "${INSTALL_ROOT}" -xf -
 chown -R mynas:mynas "${INSTALL_ROOT}"
 
@@ -82,6 +88,7 @@ if [[ ! -f "${ENV_ROOT}/mynas.env" ]]; then
 NODE_ENV=production
 PORT=3000
 MYNAS_DATA_ROOT=${DATA_ROOT}
+MYNAS_LOCAL_METADATA_BACKUP_ROOT=${PI_METADATA_MIRROR}
 MYNAS_REQUIRE_MOUNTED_STORAGE=${REQUIRE_MOUNTED_STORAGE}
 MYNAS_BACKUP_ROOT=${BACKUP_ROOT}
 MYNAS_WEB_ROOT=${INSTALL_ROOT}/frontend/web
@@ -113,6 +120,7 @@ sed \
   -e "s|@INSTALL_ROOT@|${INSTALL_ROOT}|g" \
   -e "s|@DATA_ROOT@|${DATA_ROOT}|g" \
   -e "s|@BACKUP_ROOT@|${BACKUP_ROOT}|g" \
+  -e "s|@PI_METADATA_MIRROR@|${PI_METADATA_MIRROR}|g" \
   -e "s|@MOUNT_CONDITION@|${MOUNT_CONDITION}|g" \
   "${REPOSITORY_ROOT}/infrastructure/systemd/mynas.service" > "/etc/systemd/system/${SERVICE_NAME}.service"
 chmod 0644 "/etc/systemd/system/${SERVICE_NAME}.service"

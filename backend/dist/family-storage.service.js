@@ -15,6 +15,7 @@ const fs_1 = require("fs");
 const path_1 = require("path");
 const auth_service_1 = require("./auth.service");
 const auth_types_1 = require("./auth.types");
+const durable_fs_1 = require("./durable-fs");
 let FamilyStorageService = class FamilyStorageService {
     authService;
     root = (0, path_1.resolve)(process.env.MYNAS_DATA_ROOT ?? (0, path_1.join)(process.cwd(), 'data'));
@@ -130,7 +131,7 @@ let FamilyStorageService = class FamilyStorageService {
     readQuotas() { return this.readJson(this.quotasPath, []); }
     readReservations() { return this.readJson(this.reservationsPath, []); }
     readJson(path, fallback) { return (0, fs_1.existsSync)(path) ? JSON.parse((0, fs_1.readFileSync)(path, 'utf8')) : fallback; }
-    writeJson(path, value) { (0, fs_1.writeFileSync)(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 }); }
+    writeJson(path, value) { (0, durable_fs_1.durableWriteJson)(path, value, 0o600); }
 };
 exports.FamilyStorageService = FamilyStorageService;
 exports.FamilyStorageService = FamilyStorageService = __decorate([

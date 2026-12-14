@@ -1,0 +1,48 @@
+{
+  "expo": {
+    "name": "MyNAS",
+    "slug": "mynas-private-cloud",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#1976e9"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mynas.privatecloud",
+      "infoPlist": {
+        "NSCameraUsageDescription": "MyNAS uses your camera to scan the QR code on your MyNAS box for 60-second setup.",
+        "NSPhotoLibraryUsageDescription": "MyNAS accesses your photo and video library to automatically back up media to your home Raspberry Pi NAS.",
+        "NSPhotoLibraryAddUsageDescription": "MyNAS saves downloaded photos and videos back to your photo library when requested.",
+        "UIBackgroundModes": ["fetch", "processing"]
+      }
+    },
+    "android": {
+      "package": "com.mynas.privatecloud",
+      "adaptiveIcon": {
+        "backgroundColor": "#1976e9"
+      },
+      "permissions": [
+        "CAMERA",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
+        "READ_EXTERNAL_STORAGE",
+        "ACCESS_NETWORK_STATE",
+        "INTERNET",
+        "FOREGROUND_SERVICE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow MyNAS to back up your photos to your private home NAS.",
+          "savePhotosPermission": "Allow MyNAS to save photos to your device.",
+          "isAccessMediaLocationEnabled": true
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

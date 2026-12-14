@@ -3,8 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import { spawnSync } from 'child_process';
-import { join } from 'path';
-import { resolve } from 'path';
+import { join, resolve } from 'path';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
@@ -23,9 +22,31 @@ async function bootstrap() {
     }
   }
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  app.use(helmet());
+  app.set('trust proxy', 1);
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          baseUri: ["'self'"],
+          fontSrc: ["'self'", 'https:', 'data:'],
+          formAction: ["'self'"],
+          frameAncestors: ["'self'"],
+          frameSrc: ["'self'", 'blob:'],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          mediaSrc: ["'self'", 'blob:'],
+          objectSrc: ["'self'", 'blob:'],
+          scriptSrc: ["'self'"],
+          scriptSrcAttr: ["'none'"],
+          styleSrc: ["'self'", 'https:', "'unsafe-inline'"],
+          upgradeInsecureRequests: null,
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+    }),
+  );
   const corsOrigins = process.env.CORS_ORIGIN?.split(',').map((origin) => origin.trim()).filter(Boolean);
-  if (corsOrigins?.length) app.enableCors({ origin: corsOrigins });
+  if (corsOrigins?.length) app.enableCors({ origin: corsOrigins, credentials: true });
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
   app.useStaticAssets(process.env.MYNAS_WEB_ROOT ?? join(process.cwd(), '..', 'frontend', 'web'));
   app.setGlobalPrefix('api');

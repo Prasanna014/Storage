@@ -1,11 +1,14 @@
 import { AuthenticatedUser } from './auth.types';
 import { FamilyStorageService } from './family-storage.service';
 import { AuthService } from './auth.service';
+import { RecoveryService } from './recovery.service';
 export interface NasFile {
     id: string;
     name: string;
     type: 'image' | 'video' | 'document' | 'audio' | 'archive' | 'other';
     size: number;
+    sha256?: string;
+    source?: 'web' | 'mobile-backup' | 'api';
     modifiedAt: string;
     owner: string;
     ownerId: string;
@@ -25,7 +28,9 @@ export interface MediaJob {
     category: NasFile['type'];
     mimeType?: string;
     state: MediaJobState;
-    outcome?: 'thumbnail-generated' | 'unsupported';
+    outcome?: 'thumbnail-generated' | 'video-transcoded' | 'ffmpeg-unavailable' | 'unsupported';
+    hasThumbnail?: boolean;
+    transcodeReady?: boolean;
     error?: string;
     createdAt: string;
     updatedAt: string;
@@ -47,6 +52,8 @@ export interface FolderPermission {
     canView: boolean;
     canDownload: boolean;
     canUpload: boolean;
+    canRename?: boolean;
+    canDelete?: boolean;
     expiresAt?: string;
     createdAt: string;
 }
@@ -95,6 +102,7 @@ type RemoteAccessStatus = 'not configured' | 'disconnected' | 'configured';
 export declare class NasService {
     private readonly familyStorage;
     private readonly authService;
+    private readonly recoveryService?;
     private readonly root;
     private readonly startedAt;
     private readonly filesRoot;
@@ -109,6 +117,7 @@ export declare class NasService {
     private readonly storageManifestPath;
     private readonly mediaJobsPath;
     private readonly thumbnailsRoot;
+    private readonly transcodesRoot;
     private readonly versionsRoot;
     private readonly versionsPath;
     private readonly uploadsRoot;
@@ -121,7 +130,7 @@ export declare class NasService {
     private readonly auditPath;
     private readonly activeUploadWrites;
     private readonly maxUploadBytes;
-    constructor(familyStorage: FamilyStorageService, authService: AuthService);
+    constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined);
     health(): {
         deviceName: string;
         status: string;
@@ -255,17 +264,201 @@ export declare class NasService {
     mediaStatus(user: AuthenticatedUser, id: string): {
         fileId: string;
         category: "image" | "video" | "document" | "audio" | "archive" | "other";
+        state: string;
+        outcome: string;
+        hasThumbnail: boolean;
+        transcodeReady: boolean;
+        updatedAt: string;
+        mimeType?: undefined;
+        error?: undefined;
+    } | {
+        fileId: string;
+        category: "image" | "video" | "document" | "audio" | "archive" | "other";
         mimeType: string | undefined;
         state: MediaJobState;
-        outcome: "thumbnail-generated" | "unsupported" | undefined;
+        outcome: "unsupported" | "thumbnail-generated" | "video-transcoded" | "ffmpeg-unavailable" | undefined;
+        hasThumbnail: boolean;
+        transcodeReady: boolean;
         error: string | undefined;
         updatedAt: string;
     };
     thumbnail(user: AuthenticatedUser, id: string): import("fs").ReadStream;
     createFolder(user: AuthenticatedUser, name: string, parentId?: string): NasFile;
-    grantFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string, canDownload: boolean, canUpload: boolean, expiresAt?: string): FolderPermission;
+    grantFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string, canDownload: boolean, canUpload: boolean, expiresAt?: string, canRename?: boolean, canDelete?: boolean): FolderPermission;
+    listFolderPermissions(user: AuthenticatedUser, folderId: string): FolderPermission[];
     revokeFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string): void;
     renameFile(user: AuthenticatedUser, id: string, name: string): NasFile;
+    moveFile(user: AuthenticatedUser, id: string, targetParentId?: string | null): NasFile;
+    copyFile(user: AuthenticatedUser, id: string, targetParentId?: string | null, newName?: string): NasFile;
+    checkExistingFiles(user: AuthenticatedUser, items: Array<{
+        name: string;
+        size: number;
+        sha256?: string;
+    }>, parentId?: string): {
+        results: {
+            name: string;
+            exists: boolean;
+            matchReason: string | null;
+        }[];
+        existingCount: number;
+    };
+    verifyBackups(user: AuthenticatedUser, items: Array<{
+        assetId?: string;
+        fileName: string;
+        sha256: string;
+        size?: number;
+    }>): {
+        verified: {
+            assetId?: string;
+            fileName: string;
+            sha256: string;
+            nasFileId: string;
+            nasPath: string;
+            size: number;
+        }[];
+        unverified: {
+            assetId?: string;
+            fileName: string;
+            sha256: string;
+            reason: string;
+        }[];
+        totalReclaimableBytes: number;
+    };
+    backupCleanupSuggestions(user: AuthenticatedUser): {
+        generatedAt: string;
+        verifiedBackedUpCount: number;
+        totalVerifiedBackedUpBytes: number;
+        duplicateGroups: {
+            sha256: string;
+            keep: {
+                id: string;
+                name: string;
+                size: number;
+                relativePath: string;
+            };
+            duplicates: Array<{
+                id: string;
+                name: string;
+                size: number;
+                relativePath: string;
+            }>;
+            reclaimableBytes: number;
+        }[];
+        duplicateFileCount: number;
+        duplicateReclaimableBytes: number;
+        trashCount: number;
+        trashReclaimableBytes: number;
+        totalReclaimableOnNasBytes: number;
+        mobileBackedUpFiles: {
+            id: string;
+            name: string;
+            type: NasFile["type"];
+            size: number;
+            sha256: string;
+            relativePath: string;
+            modifiedAt: string;
+        }[];
+    };
+    cleanupDuplicates(user: AuthenticatedUser): {
+        movedToTrashCount: number;
+        reclaimedBytes: number;
+    };
+    emptyTrash(user: AuthenticatedUser): {
+        deletedCount: number;
+        reclaimedBytes: number;
+    };
+    storagePortability(user: AuthenticatedUser): {
+        checkedAt: string;
+        singleDriveRoot: string;
+        filesFolderName: string;
+        filesystem: {
+            type: string;
+            windowsReadable: boolean;
+            macReadable: boolean;
+            linuxReadable: boolean;
+            journaled: boolean;
+        };
+        durableFsyncEnabled: boolean;
+        atomicMetadataEnabled: boolean;
+        portableFilenamesEnforced: boolean;
+        counts: {
+            totalFiles: number;
+            humanReadableFiles: number;
+            legacyUuidFiles: number;
+            sha256ProtectedFiles: number;
+        };
+        offlineArtifacts: {
+            readmeReady: boolean;
+            offlineCatalogReady: boolean;
+        };
+        recommendation: string;
+    };
+    verifyDiskIntegrity(user: AuthenticatedUser): {
+        checkedAt: string;
+        healthy: boolean;
+        checkedFiles: number;
+        verifiedCount: number;
+        corrupted: {
+            id: string;
+            name: string;
+            relativePath: string;
+            expectedSha256: string;
+            actualSha256: string;
+        }[];
+        missing: {
+            id: string;
+            name: string;
+            relativePath: string;
+        }[];
+    };
+    migrateToPortableReadablePaths(user: AuthenticatedUser): {
+        migratedCount: number;
+        portability: {
+            checkedAt: string;
+            singleDriveRoot: string;
+            filesFolderName: string;
+            filesystem: {
+                type: string;
+                windowsReadable: boolean;
+                macReadable: boolean;
+                linuxReadable: boolean;
+                journaled: boolean;
+            };
+            durableFsyncEnabled: boolean;
+            atomicMetadataEnabled: boolean;
+            portableFilenamesEnforced: boolean;
+            counts: {
+                totalFiles: number;
+                humanReadableFiles: number;
+                legacyUuidFiles: number;
+                sha256ProtectedFiles: number;
+            };
+            offlineArtifacts: {
+                readmeReady: boolean;
+                offlineCatalogReady: boolean;
+            };
+            recommendation: string;
+        };
+    };
+    refreshOfflinePortableCatalog(): void;
+    private detectFilesystemPortability;
+    listUserShares(user: AuthenticatedUser): {
+        fileName: string;
+        fileType: "image" | "video" | "document" | "audio" | "archive" | "other";
+        active: boolean;
+        id: string;
+        fileId: string;
+        ownerId: string;
+        permission: SharePermission;
+        createdAt: string;
+        expiresAt?: string;
+        revokedAt?: string;
+    }[];
+    previewFile(user: AuthenticatedUser, id: string): {
+        file: NasFile;
+        mimeType: string;
+        stream: import("fs").ReadStream;
+    };
     snapshotFile(user: AuthenticatedUser, id: string): FileVersion;
     listFileVersions(user: AuthenticatedUser, id: string): FileVersion[];
     restoreFileVersion(user: AuthenticatedUser, id: string, versionId: string): NasFile;
@@ -314,13 +507,16 @@ export declare class NasService {
         file: NasFile;
         stream: import("fs").ReadStream;
     };
-    mediaStream(user: AuthenticatedUser, id: string, range?: string): {
+    mediaStream(user: AuthenticatedUser, id: string, range?: string, quality?: 'auto' | '720p' | 'original'): {
         file: NasFile;
+        mimeType: string;
         stream: import("fs").ReadStream;
         total: number;
         start: number;
         end: number;
         partial: boolean;
+        activeQuality: string;
+        transcodeAvailable: boolean;
     };
     trashFile(user: AuthenticatedUser, id: string): {
         id: string;
@@ -367,6 +563,11 @@ export declare class NasService {
     private writeQuarantinedItems;
     private quarantinePath;
     private contentPath;
+    private resolveStoragePath;
+    private buildReadableRelativePath;
+    private resolveOwnerFolderName;
+    private hashFileSync;
+    private transcodePath;
     private trashContentPath;
     private readBackupJobs;
     private writeBackupJobs;
@@ -385,7 +586,12 @@ export declare class NasService {
     private assertDataRootMounted;
     private createMediaJob;
     private processMediaJob;
+    private processVideoMediaJob;
+    private runFfmpeg;
     private updateMediaJob;
+    private findModifiableFile;
+    private guessContentType;
+    private syncRecoveryMirrors;
     private findActiveFile;
     private findReadableFile;
     private findTrashedFile;
