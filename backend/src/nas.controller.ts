@@ -393,6 +393,11 @@ export class NasController {
     return this.nasService.listFolderChildren(this.user(request), parentId);
   }
 
+  @Get('folders/mine')
+  ownedFolders(@Req() request: AuthenticatedRequest) {
+    return this.nasService.listOwnedFolders(this.user(request));
+  }
+
   @Get('folders/:id/children')
   folderChildren(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
     return this.nasService.listFolderChildren(this.user(request), id);

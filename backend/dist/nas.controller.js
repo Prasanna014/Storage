@@ -383,6 +383,9 @@ let NasController = class NasController {
     rootFolderChildren(request, parentId) {
         return this.nasService.listFolderChildren(this.user(request), parentId);
     }
+    ownedFolders(request) {
+        return this.nasService.listOwnedFolders(this.user(request));
+    }
     folderChildren(request, id) {
         return this.nasService.listFolderChildren(this.user(request), id);
     }
@@ -798,6 +801,13 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], NasController.prototype, "rootFolderChildren", null);
+__decorate([
+    (0, common_1.Get)('folders/mine'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], NasController.prototype, "ownedFolders", null);
 __decorate([
     (0, common_1.Get)('folders/:id/children'),
     __param(0, (0, common_1.Req)()),

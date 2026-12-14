@@ -7,6 +7,7 @@ const os_1 = require("os");
 const path_1 = require("path");
 const request = require("supertest");
 const app_module_1 = require("./app.module");
+const user_vault_service_1 = require("./user-vault.service");
 const dataRoot = (0, fs_1.mkdtempSync)((0, path_1.join)((0, os_1.tmpdir)(), 'mynas-integration-data-'));
 const backupRoot = (0, fs_1.mkdtempSync)((0, path_1.join)((0, os_1.tmpdir)(), 'mynas-integration-backup-'));
 const piMirrorRoot = (0, fs_1.mkdtempSync)((0, path_1.join)((0, os_1.tmpdir)(), 'mynas-integration-pi-mirror-'));
@@ -402,6 +403,298 @@ describe('MyNAS API integration', () => {
             .set(authorization(memberToken))
             .expect(200);
         expect(runs.body.some((r) => r.id === run.body.id)).toBe(true);
-    });
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/configure')
+            .set(authorization(adminToken))
+            .send({ driveLabel: 'Seagate 4TB HDD', password: 'SeagateVaultPassword1', savePassword: true, autoUnlockOnBoot: false })
+            .expect(201);
+        await request(app.getHttpServer()).post('/api/drive-lock/lock').set(authorization(adminToken)).expect(200);
+        await request(app.getHttpServer()).get('/api/files').set(authorization(adminToken)).expect(423);
+        await request(app.getHttpServer()).get('/api/files').set(authorization(memberToken)).expect(423);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/unlock')
+            .set(authorization(memberToken))
+            .send({ password: 'SeagateVaultPassword1' })
+            .expect(403);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/unlock')
+            .set(authorization(adminToken))
+            .send({ password: 'wrong-drive-password' })
+            .expect(401);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/unlock')
+            .set(authorization(adminToken))
+            .send({ useSaved: true })
+            .expect(200);
+        await request(app.getHttpServer()).get('/api/files').set(authorization(adminToken)).expect(200);
+        await request(app.getHttpServer()).get('/api/files').set(authorization(memberToken)).expect(200);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/reset-password')
+            .set(authorization(adminToken))
+            .send({ adminAccountPassword: 'UpdatedAdminPassword!', newPassword: 'NewSeagatePassword22', savePassword: false })
+            .expect(200);
+        await request(app.getHttpServer()).post('/api/drive-lock/lock').set(authorization(adminToken)).expect(200);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/unlock')
+            .set(authorization(adminToken))
+            .send({ password: 'SeagateVaultPassword1' })
+            .expect(401);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/unlock')
+            .set(authorization(adminToken))
+            .send({ password: 'NewSeagatePassword22' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/drive-lock/disable')
+            .set(authorization(adminToken))
+            .send({ currentDrivePassword: 'NewSeagatePassword22' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/users')
+            .set(authorization(memberToken))
+            .send({ username: 'rogue-admin', password: 'RoguePassword!1234', role: 'ADMIN' })
+            .expect(403);
+        await request(app.getHttpServer())
+            .post('/api/users')
+            .set(authorization(adminToken))
+            .send({ username: 'bad-perm', password: 'PermPassword!1234', role: 'FAMILY_USER', durationHours: 24 })
+            .expect(400);
+        const quotaUser = await request(app.getHttpServer())
+            .post('/api/users')
+            .set(authorization(adminToken))
+            .send({ username: 'sister-user', displayName: 'Sister', password: 'SisterPassword!1234', role: 'FAMILY_USER', quotaBytes: 250_000_000 })
+            .expect(201);
+        expect(quotaUser.body.usage.quotaBytes).toBe(250_000_000);
+        const poolSummary = await request(app.getHttpServer())
+            .get('/api/family/storage/summary')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(poolSummary.body.allocatedBytes).toBe(250_000_000);
+        expect(poolSummary.body.unallocatedBytes).toBe(poolSummary.body.totalBytes - 250_000_000);
+        const myPersonalUsage = await request(app.getHttpServer())
+            .get('/api/family/storage/me')
+            .set(authorization(memberToken))
+            .expect(200);
+        expect(myPersonalUsage.body.userId).toBe(memberId);
+        const sharedFolder = await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(memberToken))
+            .send({ name: 'Wedding Album' })
+            .expect(201);
+        const timedGuest = await request(app.getHttpServer())
+            .post('/api/users/temporary')
+            .set(authorization(memberToken))
+            .send({
+            username: 'guest-48h',
+            displayName: 'Relative 48h',
+            password: 'Guest48hPassword!12',
+            durationHours: 48,
+            sharedFolderIds: [sharedFolder.body.id],
+            sharePermission: 'DOWNLOAD',
+        })
+            .expect(201);
+        expect(timedGuest.body.role).toBe('TEMPORARY_USER');
+        expect(timedGuest.body.sharedItems).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Wedding Album', isFolder: true })]));
+        await request(app.getHttpServer())
+            .post(`/api/users/${quotaUser.body.id}/make-admin`)
+            .set(authorization(memberToken))
+            .send({ transferOwnership: false })
+            .expect(403);
+    }, 20_000);
+    it('isolates each permanent member private folders in dropdown and surfaces only shared subfolders to temporary guests', async () => {
+        const person1Photos = await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(memberToken))
+            .send({ name: 'Person1 Private Photos' })
+            .expect(201);
+        const sisterFirstLogin = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'sister-user', password: 'SisterPassword!1234' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/auth/password/setup')
+            .set(authorization(sisterFirstLogin.body.accessToken))
+            .send({ password: 'SisterActivatedPass!1' })
+            .expect(204);
+        const sisterLogin = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'sister-user', password: 'SisterActivatedPass!1' })
+            .expect(200);
+        const sisterToken = sisterLogin.body.accessToken;
+        const workFolder = await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(sisterToken))
+            .send({ name: 'Work' })
+            .expect(201);
+        const invoicesFolder = await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(sisterToken))
+            .send({ name: 'Invoices', parentId: workFolder.body.id })
+            .expect(201);
+        await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(sisterToken))
+            .send({ name: 'Personal' })
+            .expect(201);
+        const invoiceFile = await request(app.getHttpServer())
+            .post(`/api/files/upload?parentId=${invoicesFolder.body.id}`)
+            .set(authorization(sisterToken))
+            .attach('file', Buffer.from('april-invoice-data'), { filename: 'invoice-april.txt', contentType: 'text/plain' })
+            .expect(201);
+        const person1Mine = await request(app.getHttpServer()).get('/api/folders/mine').set(authorization(memberToken)).expect(200);
+        expect(person1Mine.body.map((f) => f.name)).toContain('Person1 Private Photos');
+        expect(person1Mine.body.map((f) => f.name)).not.toContain('Work');
+        expect(person1Mine.body.map((f) => f.name)).not.toContain('Invoices');
+        const person2Mine = await request(app.getHttpServer()).get('/api/folders/mine').set(authorization(sisterToken)).expect(200);
+        expect(person2Mine.body.map((f) => f.displayPath)).toEqual(['Personal', 'Work', 'Work / Invoices']);
+        const adminMine = await request(app.getHttpServer()).get('/api/folders/mine').set(authorization(adminToken)).expect(200);
+        expect(adminMine.body).toEqual([]);
+        await request(app.getHttpServer())
+            .post('/api/users/temporary')
+            .set(authorization(sisterToken))
+            .send({
+            username: 'guest-hijack',
+            displayName: 'Should Fail',
+            password: 'GuestFailPassword!12',
+            durationHours: 24,
+            sharedFolderIds: [person1Photos.body.id],
+        })
+            .expect(403);
+        const nestedGuest = await request(app.getHttpServer())
+            .post('/api/users/temporary')
+            .set(authorization(sisterToken))
+            .send({
+            username: 'guest-invoices',
+            displayName: 'Accountant Guest',
+            password: 'GuestInvoicePass!123',
+            durationHours: 24,
+            sharedFolderIds: [invoicesFolder.body.id],
+            sharePermission: 'DOWNLOAD',
+        })
+            .expect(201);
+        expect(nestedGuest.body.sharedItems).toEqual([
+            expect.objectContaining({ id: invoicesFolder.body.id, name: 'Invoices', displayPath: 'Work / Invoices', isFolder: true }),
+        ]);
+        const guestFirst = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'guest-invoices', password: 'GuestInvoicePass!123' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/auth/password/setup')
+            .set(authorization(guestFirst.body.accessToken))
+            .send({ password: 'GuestInvoiceActive!1' })
+            .expect(204);
+        const guestLogin = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'guest-invoices', password: 'GuestInvoiceActive!1' })
+            .expect(200);
+        const guestToken = guestLogin.body.accessToken;
+        const guestRoot = await request(app.getHttpServer()).get('/api/folders').set(authorization(guestToken)).expect(200);
+        expect(guestRoot.body.map((f) => f.name)).toEqual(['Invoices']);
+        const guestChildren = await request(app.getHttpServer())
+            .get(`/api/folders/${invoicesFolder.body.id}/children`)
+            .set(authorization(guestToken))
+            .expect(200);
+        expect(guestChildren.body.map((f) => f.name)).toEqual(['invoice-april.txt']);
+        const guestDownload = await request(app.getHttpServer())
+            .get(`/api/files/${invoiceFile.body.id}/download`)
+            .set(authorization(guestToken))
+            .expect(200);
+        expect(guestDownload.text || guestDownload.body.toString('utf8')).toBe('april-invoice-data');
+        await request(app.getHttpServer()).get(`/api/folders/${workFolder.body.id}/children`).set(authorization(guestToken)).expect(404);
+        await request(app.getHttpServer()).get(`/api/folders/${person1Photos.body.id}/children`).set(authorization(guestToken)).expect(404);
+        const guestReceived = await request(app.getHttpServer()).get('/api/family-shares/received').set(authorization(guestToken)).expect(200);
+        expect(guestReceived.body.map((f) => f.id)).toContain(invoicesFolder.body.id);
+    }, 20_000);
+    it('encrypts each user HDD folder with their personal password for direct laptop plug-in and syncs password changes', async () => {
+        const createdAlice = await request(app.getHttpServer())
+            .post('/api/users')
+            .set(authorization(adminToken))
+            .send({
+            username: 'vault-alice',
+            displayName: 'Alice Vault',
+            password: 'AliceTempPassword!12',
+            role: 'FAMILY_USER',
+            folderEncryptionEnabled: true,
+        })
+            .expect(201);
+        expect(createdAlice.body.username).toBe('vault-alice');
+        const aliceFirst = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'vault-alice', password: 'AliceTempPassword!12' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/auth/password/setup')
+            .set(authorization(aliceFirst.body.accessToken))
+            .send({ password: 'AlicePersonalPass!99' })
+            .expect(204);
+        const aliceLogin = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'vault-alice', password: 'AlicePersonalPass!99' })
+            .expect(200);
+        const aliceToken = aliceLogin.body.accessToken;
+        const aliceDiary = await request(app.getHttpServer())
+            .post('/api/files/upload')
+            .set(authorization(aliceToken))
+            .attach('file', Buffer.from('alice-private-diary-entry'), { filename: 'diary.txt', contentType: 'text/plain' })
+            .expect(201);
+        expect(aliceDiary.body.encrypted).toBe(true);
+        expect(aliceDiary.body.relativePath).toBe('vault-alice/diary.txt.mynasvault');
+        const rawVaultBytes = (0, fs_1.readFileSync)((0, path_1.join)(dataRoot, 'files', 'vault-alice', 'diary.txt.mynasvault'));
+        expect(rawVaultBytes.subarray(0, 8).toString('ascii')).toBe('MYNASV01');
+        expect(rawVaultBytes.toString('utf8')).not.toContain('alice-private-diary-entry');
+        const dl = await request(app.getHttpServer())
+            .get(`/api/files/${aliceDiary.body.id}/download`)
+            .set(authorization(aliceToken))
+            .expect(200);
+        expect(dl.text || dl.body.toString('utf8')).toBe('alice-private-diary-entry');
+        const clip = await request(app.getHttpServer())
+            .post('/api/files/upload')
+            .set(authorization(aliceToken))
+            .attach('file', Buffer.from('0123456789abcdefghij'), { filename: 'clip.mp4', contentType: 'video/mp4' })
+            .expect(201);
+        const clipTicket = await request(app.getHttpServer())
+            .post(`/api/files/${clip.body.id}/stream-ticket`)
+            .set(authorization(aliceToken))
+            .expect(201);
+        const partial = await request(app.getHttpServer())
+            .get(clipTicket.body.streamOriginalUrl)
+            .set('Range', 'bytes=4-11')
+            .expect(206);
+        expect((partial.text || partial.body.toString('utf8'))).toBe('456789ab');
+        const integrity = await request(app.getHttpServer())
+            .post('/api/storage/verify-integrity')
+            .set(authorization(aliceToken))
+            .expect(201);
+        expect(integrity.body.healthy).toBe(true);
+        expect(integrity.body.verifiedCount).toBe(2);
+        const keyFile = JSON.parse((0, fs_1.readFileSync)((0, path_1.join)(dataRoot, 'files', 'vault-alice', 'MYNAS_VAULT_KEY.json'), 'utf8'));
+        expect(() => user_vault_service_1.UserVaultService.decryptBufferOffline(keyFile, rawVaultBytes, 'UpdatedAdminPassword!')).toThrow();
+        expect(user_vault_service_1.UserVaultService.decryptBufferOffline(keyFile, rawVaultBytes, 'AlicePersonalPass!99').toString('utf8')).toBe('alice-private-diary-entry');
+        await request(app.getHttpServer())
+            .post('/api/auth/password/change')
+            .set(authorization(aliceToken))
+            .send({ currentPassword: 'AlicePersonalPass!99', newPassword: 'AliceRotatedPass!777' })
+            .expect(204);
+        const rotatedKeyFile = JSON.parse((0, fs_1.readFileSync)((0, path_1.join)(dataRoot, 'files', 'vault-alice', 'MYNAS_VAULT_KEY.json'), 'utf8'));
+        expect(() => user_vault_service_1.UserVaultService.decryptBufferOffline(rotatedKeyFile, rawVaultBytes, 'AlicePersonalPass!99')).toThrow();
+        expect(user_vault_service_1.UserVaultService.decryptBufferOffline(rotatedKeyFile, rawVaultBytes, 'AliceRotatedPass!777').toString('utf8')).toBe('alice-private-diary-entry');
+        const sisterLogin2 = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'sister-user', password: 'SisterActivatedPass!1' })
+            .expect(200);
+        const enabledSister = await request(app.getHttpServer())
+            .post('/api/vault/enable')
+            .set(authorization(sisterLogin2.body.accessToken))
+            .send({ password: 'SisterActivatedPass!1', encryptExisting: true })
+            .expect(201);
+        expect(enabledSister.body.enabled).toBe(true);
+        expect(enabledSister.body.migratedCount).toBeGreaterThanOrEqual(1);
+        expect(enabledSister.body.encryptedFileCount).toBeGreaterThanOrEqual(1);
+        await request(app.getHttpServer()).post('/api/recovery/sync').set(authorization(adminToken)).expect(201);
+        const recVerify = await request(app.getHttpServer()).post('/api/recovery/verify').set(authorization(adminToken)).expect(201);
+        expect(recVerify.body.healthy).toBe(true);
+        expect(recVerify.body.unindexedOnDisk).toEqual([]);
+    }, 25_000);
 });
 //# sourceMappingURL=nas.integration.spec.js.map

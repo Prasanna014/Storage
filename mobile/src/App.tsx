@@ -85,6 +85,10 @@ export default function App() {
   const [lightboxPhoto, setLightboxPhoto] = useState<NasFileItem | null>(null);
   const [phoneFreeUp, setPhoneFreeUp] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
   const [nasCleanup, setNasCleanup] = useState<{ dupCount: number; dupBytes: number }>({ dupCount: 0, dupBytes: 0 });
+  const [driveLock, setDriveLock] = useState<{ enabled: boolean; locked: boolean; driveLabel: string; hasSavedPassword: boolean } | null>(null);
+  const [drivePasswordInput, setDrivePasswordInput] = useState('');
+  const [saveDrivePassword, setSaveDrivePassword] = useState(true);
+  const [driveUnlockError, setDriveUnlockError] = useState('');
 
   const [backupSettings, setBackupSettings] = useState<BackupSettings>({
     enabled: false,
@@ -133,6 +137,11 @@ export default function App() {
 
   async function refreshData() {
     try {
+      const dl = await mynasClient.driveLockStatus().catch(() => null);
+      setDriveLock(dl);
+      if (dl?.enabled && dl.locked) {
+        return;
+      }
       const [h, s, f, suggestions, candidates] = await Promise.all([
         mynasClient.health(),
         mynasClient.storage(),
@@ -567,6 +576,58 @@ export default function App() {
       </View>
 
       {/* Fullscreen Photo Lightbox */}
+      <Modal visible={Boolean(driveLock?.enabled && driveLock.locked)} transparent animationType="slide">
+        <SafeAreaView style={styles.lightboxRoot}>
+          <View style={[styles.card, { margin: 20 }]}>
+            <Text style={styles.sectionTitle}>🔒 Unlock {driveLock?.driveLabel || 'Seagate HDD'}</Text>
+            <Text style={styles.muted}>Enter your storage drive password to access files and backups.</Text>
+            {driveLock?.hasSavedPassword && (
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={async () => {
+                  setDriveUnlockError('');
+                  try {
+                    await mynasClient.unlockDrive({ useSaved: true });
+                    await refreshData();
+                  } catch (err) {
+                    setDriveUnlockError(err instanceof Error ? err.message : 'Unlock failed');
+                  }
+                }}
+              >
+                <Text style={styles.secondaryBtnTxt}>🔑 Unlock Using Saved Vault Password</Text>
+              </TouchableOpacity>
+            )}
+            <TextInput
+              style={styles.input}
+              value={drivePasswordInput}
+              onChangeText={setDrivePasswordInput}
+              secureTextEntry
+              placeholder="Enter drive password"
+            />
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>Save password in MyNAS Vault</Text>
+              <Switch value={saveDrivePassword} onValueChange={setSaveDrivePassword} trackColor={{ true: '#1976e9' }} />
+            </View>
+            {!!driveUnlockError && <Text style={styles.errorText}>{driveUnlockError}</Text>}
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={async () => {
+                setDriveUnlockError('');
+                try {
+                  await mynasClient.unlockDrive({ password: drivePasswordInput, savePassword: saveDrivePassword });
+                  setDrivePasswordInput('');
+                  await refreshData();
+                } catch (err) {
+                  setDriveUnlockError(err instanceof Error ? err.message : 'Incorrect drive password');
+                }
+              }}
+            >
+              <Text style={styles.primaryBtnTxt}>Unlock Storage Drive</Text>
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
       <Modal visible={Boolean(lightboxPhoto)} transparent animationType="fade" onRequestClose={() => setLightboxPhoto(null)}>
         <SafeAreaView style={styles.lightboxRoot}>
           <View style={styles.lightboxHead}>

@@ -292,15 +292,17 @@
   <dialog class="modal" id="user-modal">
     <form id="user-form">
       <div class="modal-heading">
-        <h2 id="user-modal-title">Add User</h2>
+        <h2 id="user-modal-title">Add Family Member</h2>
         <button type="button" class="icon-button" data-close-dialog="user-modal" aria-label="Close">×</button>
       </div>
-      <label>Username
-        <input name="username" placeholder="e.g. mother or guest-rahul" required />
-      </label>
-      <label>Display name
-        <input name="displayName" placeholder="e.g. Mother or Rahul" required />
-      </label>
+      <div class="two-col">
+        <label>Username
+          <input name="username" placeholder="e.g. mother or guest-rahul" required />
+        </label>
+        <label>Display name
+          <input name="displayName" placeholder="e.g. Mother or Rahul" required />
+        </label>
+      </div>
       <div class="two-col">
         <label>Email (optional, for OTP)
           <input name="email" type="email" placeholder="person@example.com" />
@@ -309,29 +311,93 @@
           <input name="phone" type="tel" placeholder="+919876543210" />
         </label>
       </div>
-      <label>Temporary initial password (min 12 chars)
+      <label>Initial password (min 12 chars)
         <input type="password" name="password" minlength="12" required />
       </label>
+
+      <!-- Admin can create Permanent Family User or Temporary Guest (Admin promotion is separate & Admin-only) -->
       <label id="user-role-wrap">Account type
         <select name="role" id="user-role-select">
-          <option value="FAMILY_USER">Permanent Family Member</option>
-          <option value="TEMPORARY_USER">Temporary Guest User</option>
-          <option value="ADMIN">Administrator</option>
+          <option value="FAMILY_USER">Permanent Family Member (No Expiry)</option>
+          <option value="TEMPORARY_USER">Temporary Guest User (Time-Limited)</option>
         </select>
       </label>
-      <label id="user-expiry-wrap" hidden>Access expires at
-        <input type="datetime-local" name="expiresAt" id="user-expiry-input" />
-      </label>
+
+      <!-- Admin Data Quota Allocation (shown for Admin creating members, shows live remaining pool!) -->
+      <div id="user-quota-wrap" class="modal-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+          <strong>Data Quota Allocation</strong>
+          <span id="quota-pool-left-badge" class="pill info">Loading pool...</span>
+        </div>
+        <small id="quota-pool-summary" style="color:var(--muted);font-size:11px"></small>
+        <label>Assign storage quota (GB) — leave empty for Unlimited
+          <input type="number" name="quotaGb" id="user-quota-gb" min="0" step="1" placeholder="e.g. 250" />
+        </label>
+        <div class="header-actions" id="quota-presets">
+          <button type="button" class="quiet-button sm" data-qgb="50">50 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="100">100 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="250">250 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="500">500 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="all">Use Remaining</button>
+          <button type="button" class="quiet-button sm" data-qgb="">Unlimited</button>
+        </div>
+        <small id="quota-after-preview" style="font-size:11px;font-weight:600;color:var(--ink-2)"></small>
+      </div>
+
+      <!-- Temporary User Timeline & Shared Private Folders (ONLY displayed for Temporary Users — NEVER for Permanent Users!) -->
+      <div id="user-expiry-wrap" class="modal-box" hidden>
+        <label>Access duration (Timeline)
+          <select name="durationPreset" id="temp-duration-select">
+            <option value="24">24 Hours (1 Day)</option>
+            <option value="48">48 Hours (2 Days)</option>
+            <option value="72">3 Days (72 Hours)</option>
+            <option value="120">5 Days (120 Hours)</option>
+            <option value="168">7 Days (1 Week)</option>
+            <option value="custom">Custom Date &amp; Time...</option>
+          </select>
+        </label>
+        <label id="temp-custom-expiry-wrap" hidden>Custom expiry date &amp; time
+          <input type="datetime-local" name="expiresAt" id="user-expiry-input" />
+        </label>
+        <div style="display:grid;gap:8px">
+          <label>Folder to share (your private folders only)
+            <div class="folder-picker-row">
+              <select id="temp-folder-select" name="tempFolderSelect">
+                <option value="">Loading your folders...</option>
+              </select>
+              <button type="button" class="secondary-button sm" id="temp-add-folder-btn">+ Add Folder</button>
+            </div>
+          </label>
+          <div id="temp-selected-folders" class="chip-list"></div>
+          <small id="temp-folder-hint" style="color:var(--muted);font-size:11px">Pick one of your folders above (or click "+ Add Folder" to share multiple folders for this timeline).</small>
+          <div class="two-col">
+            <label>Share permission
+              <select name="sharePermission">
+                <option value="DOWNLOAD">View &amp; Download</option>
+                <option value="VIEW">View Only</option>
+              </select>
+            </label>
+            <label class="checkbox-inline" style="align-self:end;padding-bottom:8px">
+              <input type="checkbox" name="allowUpload" /> Allow upload to selected folders
+            </label>
+          </div>
+        </div>
+      </div>
+
       <fieldset class="checkbox-group" id="user-perms-wrap">
-        <legend>Delegated family permissions</legend>
+        <legend>Family member permissions</legend>
         <label class="checkbox-inline"><input type="checkbox" name="canCreateTempUsers" checked /> Can create temporary guest users</label>
         <label class="checkbox-inline"><input type="checkbox" name="canManageOwnTempUsers" checked /> Can extend/revoke own temporary users</label>
         <label class="checkbox-inline"><input type="checkbox" name="canCreateShares" checked /> Can create file share links</label>
       </fieldset>
+      <label class="checkbox-inline" style="padding:2px 0">
+        <input type="checkbox" name="folderEncryptionEnabled" checked />
+        🔒 Protect this member's HDD folder with their personal password (AES-256-GCM when plugged into a laptop)
+      </label>
       <p id="user-error" class="form-error"></p>
       <div class="modal-actions">
         <button type="button" class="quiet-button" data-close-dialog="user-modal">Cancel</button>
-        <button class="primary-button" type="submit">Create Account</button>
+        <button class="primary-button" type="submit" id="user-modal-submit">Create Account</button>
       </div>
     </form>
   </dialog>
@@ -399,6 +465,36 @@
       <div class="modal-actions">
         <button type="button" class="quiet-button" data-close-dialog="profile-modal">Cancel</button>
         <button class="primary-button" type="submit">Save Profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- POST-LOGIN STORAGE DRIVE UNLOCK & RESET MODAL (Admin-Only Seagate HDD / SSD Unlock) -->
+  <dialog class="modal" id="drive-unlock-modal">
+    <form id="drive-unlock-form">
+      <div class="modal-heading">
+        <h2 id="drive-unlock-title">🔒 Unlock Storage Drive</h2>
+        <button type="button" class="icon-button" data-close-dialog="drive-unlock-modal" aria-label="Close">×</button>
+      </div>
+      <p class="form-copy" id="drive-unlock-copy">Only the Family Admin unlocks the attached Seagate HDD / SSD once — all other family members then get automatic access without re-entering the drive password.</p>
+      <div id="drive-unlock-admin-fields" style="display:grid;gap:10px">
+        <button type="button" class="secondary-button wide" id="drive-unlock-saved-btn" hidden>🔑 Unlock Using Saved Vault Password</button>
+        <label>Drive password
+          <input id="drive-unlock-password" name="password" type="password" placeholder="Enter drive password" autocomplete="off" />
+        </label>
+        <label class="checkbox-inline"><input type="checkbox" id="drive-unlock-save" name="savePassword" checked /> Save password securely inside MyNAS (AES-256-GCM encrypted)</label>
+        <label class="checkbox-inline"><input type="checkbox" id="drive-unlock-autoboot" name="autoUnlockOnBoot" checked /> Auto-unlock automatically after Raspberry Pi reboot</label>
+        <p id="drive-unlock-error" class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="text-link" id="open-drive-reset-from-unlock" style="margin-right:auto">Forgot / Reset drive password?</button>
+          <button class="primary-button" type="submit">Unlock Drive for Family</button>
+        </div>
+      </div>
+      <div id="drive-unlock-member-wait" hidden style="display:grid;gap:10px">
+        <p class="info-banner">Your Family Admin has not unlocked the storage drive yet. You do <strong>not</strong> need the drive password — ask your Admin to unlock it once, then click Check Again.</p>
+        <div class="modal-actions">
+          <button type="button" class="primary-button wide" id="drive-unlock-recheck-btn">↻ Check Again</button>
+        </div>
       </div>
     </form>
   </dialog>

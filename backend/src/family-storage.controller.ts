@@ -24,22 +24,31 @@ class EqualAllocationDto {
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
 
 @Controller('family/storage')
-@Roles(Role.ADMIN)
 export class FamilyStorageController {
   constructor(private readonly familyStorage: FamilyStorageService) {}
 
+  @Get('me')
+  @Roles(Role.ADMIN, Role.FAMILY_USER, Role.TEMPORARY_USER)
+  myUsage(@Req() request: AuthenticatedRequest) {
+    return this.familyStorage.usage(this.user(request).id);
+  }
+
   @Get('summary')
+  @Roles(Role.ADMIN)
   summary() { return this.familyStorage.familySummary(); }
 
   @Post('allocate-equal')
+  @Roles(Role.ADMIN)
   allocateEqual(@Body() body: EqualAllocationDto, @Req() request: AuthenticatedRequest) {
     return this.familyStorage.allocateEqual(this.user(request).id, body.userIds);
   }
 
   @Get('users/:id')
+  @Roles(Role.ADMIN)
   usage(@Param('id') id: string) { return this.familyStorage.usage(id); }
 
   @Put('users/:id/quota')
+  @Roles(Role.ADMIN)
   setQuota(@Param('id') id: string, @Body() body: QuotaDto, @Req() request: AuthenticatedRequest) {
     return this.familyStorage.setQuota(this.user(request).id, id, body.limitBytes);
   }

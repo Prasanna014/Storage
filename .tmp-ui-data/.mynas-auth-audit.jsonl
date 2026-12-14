@@ -6,3 +6,17 @@
 {"event":"auth.logout","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T09:26:36.073Z"}
 {"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T09:26:37.907Z"}
 {"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:04:49.890Z"}
+{"event":"user.created","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"user=d3b0b237-a418-4b7b-a69f-5240a88ec4fc;username=test01;role=FAMILY_USER;createdBy=ui-admin;enabled=true","at":"2026-12-14T11:18:28.734Z"}
+{"event":"auth.logout","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:18:50.008Z"}
+{"event":"auth.login_succeeded","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:18:59.562Z"}
+{"event":"auth.password_setup_completed","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:19:14.627Z"}
+{"event":"auth.login_succeeded","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:19:24.644Z"}
+{"event":"auth.login_succeeded","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:25:29.732Z"}
+{"event":"auth.logout","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:25:48.626Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:26:08.188Z"}
+{"event":"auth.login_succeeded","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:26:15.669Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:37:44.609Z"}
+{"event":"auth.logout","subject":"d3b0b237-a418-4b7b-a69f-5240a88ec4fc","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:40:19.968Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:40:36.236Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T12:04:48.806Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T12:37:46.956Z"}

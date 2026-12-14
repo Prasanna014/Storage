@@ -9,5 +9,23 @@
     "passwordSetupRequired": false,
     "createdAt": "2026-12-14T09:08:06.573Z",
     "sessionVersion": 0
+  },
+  {
+    "id": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+    "username": "test01",
+    "displayName": "Testinguser",
+    "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$dfWtIDPJaxdrPaWTA6oHaA$CIqjFCLI84vw4XZSAZZgx2l7bEh7lFz95u2tHOnQVL0",
+    "role": "FAMILY_USER",
+    "enabled": true,
+    "passwordSetupRequired": false,
+    "createdByUserId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "createdByUsername": "ui-admin",
+    "permissions": {
+      "canCreateTempUsers": true,
+      "canManageOwnTempUsers": true,
+      "canCreateShares": true
+    },
+    "createdAt": "2026-12-14T11:18:28.720Z",
+    "sessionVersion": 1
   }
 ]

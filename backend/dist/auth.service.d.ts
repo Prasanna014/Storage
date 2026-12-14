@@ -1,6 +1,7 @@
 import { OnModuleInit } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthenticatedUser, Role, UserPermissions } from './auth.types';
+import { UserVaultService } from './user-vault.service';
 export interface ManagedUser extends AuthenticatedUser {
     enabled: boolean;
     createdAt: string;
@@ -16,6 +17,7 @@ export interface CreateUserInput {
     enabled?: boolean;
     passwordSetupRequired?: boolean;
     permissions?: UserPermissions;
+    folderEncryptionEnabled?: boolean;
 }
 export interface UpdateUserInput {
     username?: string;
@@ -31,6 +33,7 @@ export interface UpdateUserInput {
 type OtpPurpose = 'LOGIN' | 'PASSWORD_RESET';
 export declare class AuthService implements OnModuleInit {
     private readonly jwtService;
+    private readonly userVault?;
     private readonly root;
     private readonly systemRoot;
     private readonly usersPath;
@@ -39,7 +42,7 @@ export declare class AuthService implements OnModuleInit {
     private readonly auditPath;
     private readonly loginAttempts;
     private readonly otpRequests;
-    constructor(jwtService: JwtService);
+    constructor(jwtService: JwtService, userVault?: UserVaultService | undefined);
     onModuleInit(): Promise<void>;
     login(username: string, password: string, ipAddress: string): Promise<{
         accessToken: string;

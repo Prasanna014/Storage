@@ -15,6 +15,7 @@ interface MetadataArtifactMap {
   folderPermissions: unknown[];
   quotas: unknown[];
   versions: unknown[];
+  userVaults?: unknown[];
   storageManifest: Record<string, unknown> | null;
 }
 
@@ -72,6 +73,7 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     folderPermissions: join(this.systemRoot, 'folder-permissions.json'),
     quotas: join(this.systemRoot, 'storage-quotas.json'),
     versions: join(this.systemRoot, 'file-versions.json'),
+    userVaults: join(this.systemRoot, 'user-vaults.json'),
     storageManifest: join(this.systemRoot, 'storage.json'),
   };
 
@@ -229,6 +231,9 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     this.atomicWriteJson(this.artifactPaths.folderPermissions, bundle.artifacts.folderPermissions);
     this.atomicWriteJson(this.artifactPaths.quotas, bundle.artifacts.quotas);
     this.atomicWriteJson(this.artifactPaths.versions, bundle.artifacts.versions);
+    if (Array.isArray(bundle.artifacts.userVaults)) {
+      this.atomicWriteJson(this.artifactPaths.userVaults, bundle.artifacts.userVaults);
+    }
     if (bundle.artifacts.storageManifest) {
       this.atomicWriteJson(this.artifactPaths.storageManifest, bundle.artifacts.storageManifest);
     }
@@ -309,6 +314,7 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
       folderPermissions: this.readArray(this.artifactPaths.folderPermissions),
       quotas: this.readArray(this.artifactPaths.quotas),
       versions: this.readArray(this.artifactPaths.versions),
+      userVaults: this.readArray(this.artifactPaths.userVaults),
       storageManifest: this.readObject(this.artifactPaths.storageManifest),
     };
 
@@ -452,6 +458,7 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
         if (entry.isDirectory()) {
           walk(fullPath, rel);
         } else if (entry.isFile()) {
+          if (entry.name === 'MYNAS_VAULT_KEY.json') continue;
           const info = statSync(fullPath);
           results.push({ fullPath, relativePath: rel, size: info.size, mtime: info.mtime.toISOString() });
         }

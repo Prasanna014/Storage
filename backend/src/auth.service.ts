@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleInit, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleInit, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { AuthenticatedUser, Role, UserPermissions } from './auth.types';
 import { durableWriteJson } from './durable-fs';
+import { UserVaultService } from './user-vault.service';
 
 interface StoredUser extends AuthenticatedUser {
   passwordHash: string;
@@ -30,6 +31,7 @@ export interface CreateUserInput {
   enabled?: boolean;
   passwordSetupRequired?: boolean;
   permissions?: UserPermissions;
+  folderEncryptionEnabled?: boolean;
 }
 
 export interface UpdateUserInput {
@@ -81,7 +83,10 @@ export class AuthService implements OnModuleInit {
   private readonly loginAttempts = new Map<string, LoginAttempt>();
   private readonly otpRequests = new Map<string, LoginAttempt>();
 
-  constructor(private readonly jwtService: JwtService) {
+  constructor(
+    private readonly jwtService: JwtService,
+    @Optional() private readonly userVault?: UserVaultService,
+  ) {
     mkdirSync(this.root, { recursive: true });
     mkdirSync(this.systemRoot, { recursive: true, mode: 0o700 });
     if (!existsSync(this.revokedTokensPath)) this.writeJson(this.revokedTokensPath, []);
@@ -104,6 +109,7 @@ export class AuthService implements OnModuleInit {
     }
     this.loginAttempts.delete(`${ipAddress}:${normalized}`);
     this.assertUserActive(user);
+    this.userVault?.onUserPasswordVerified(user.id, user.username, password);
     const accessToken = await this.issueAccessToken(user);
     this.audit('auth.login_succeeded', user.id, ipAddress, 'success');
     return { accessToken, user: this.toPublicUser(user) };
@@ -208,6 +214,7 @@ export class AuthService implements OnModuleInit {
     target.passwordSetupRequired = false;
     target.sessionVersion = (target.sessionVersion ?? 0) + 1;
     this.writeJson(this.usersPath, users);
+    this.userVault?.syncPasswordWrap(target.id, target.username, newPassword);
     this.audit('auth.password_reset_completed', target.id, ipAddress, 'method=otp;sessionsRevoked=true');
   }
 
@@ -305,6 +312,10 @@ export class AuthService implements OnModuleInit {
     };
     users.push(user);
     this.writeJson(this.usersPath, users);
+    const enableVault = input.folderEncryptionEnabled ?? (process.env.MYNAS_USER_VAULT_DEFAULT === 'true');
+    if (enableVault) {
+      this.userVault?.enableVaultForUser(user.id, user.username, input.password);
+    }
     this.audit(
       user.role === Role.TEMPORARY_USER ? 'user.temp_created' : 'user.created',
       actorId,
@@ -411,7 +422,10 @@ export class AuthService implements OnModuleInit {
     user.enabled = enabled;
     if (input.displayName !== undefined) user.displayName = input.displayName.trim();
     if (input.permissions !== undefined) user.permissions = { ...(user.permissions ?? {}), ...input.permissions };
-    if (input.password !== undefined) user.passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
+    if (input.password !== undefined) {
+      user.passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
+      this.userVault?.syncPasswordWrap(user.id, user.username, input.password);
+    }
     if (securityChanged) user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     this.writeJson(this.usersPath, users);
     this.audit('user.updated', actorId, ipAddress, `user=${user.id};role=${user.role};enabled=${user.enabled};sessionsRevoked=${securityChanged}`);
@@ -435,6 +449,7 @@ export class AuthService implements OnModuleInit {
     user.passwordSetupRequired = true;
     user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     this.writeJson(this.usersPath, users);
+    this.userVault?.syncPasswordWrap(user.id, user.username, temporaryPassword);
     this.audit('user.password_reset', actorId, ipAddress, `user=${user.id};sessionsRevoked=true`);
     return this.toManagedUser(user);
   }
@@ -448,6 +463,7 @@ export class AuthService implements OnModuleInit {
     user.passwordSetupRequired = false;
     user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     this.writeJson(this.usersPath, users);
+    this.userVault?.syncPasswordWrap(user.id, user.username, password);
     this.audit('auth.password_setup_completed', user.id, ipAddress, 'success');
   }
 
@@ -462,6 +478,7 @@ export class AuthService implements OnModuleInit {
     user.passwordSetupRequired = false;
     user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     this.writeJson(this.usersPath, users);
+    this.userVault?.syncPasswordWrap(user.id, user.username, newPassword, currentPassword);
     this.audit('auth.password_changed', user.id, ipAddress, 'success;sessionsRevoked=true');
   }
 
@@ -581,6 +598,10 @@ export class AuthService implements OnModuleInit {
       createdAt: new Date().toISOString(),
       sessionVersion: 0,
     }]);
+    if (process.env.MYNAS_USER_VAULT_DEFAULT === 'true') {
+      const bootstrapped = this.readUsers()[0];
+      if (bootstrapped) this.userVault?.enableVaultForUser(bootstrapped.id, bootstrapped.username, password);
+    }
   }
 
   private assertUserActive(user: StoredUser) {

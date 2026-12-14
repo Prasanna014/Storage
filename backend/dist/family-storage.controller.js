@@ -43,6 +43,9 @@ let FamilyStorageController = class FamilyStorageController {
     constructor(familyStorage) {
         this.familyStorage = familyStorage;
     }
+    myUsage(request) {
+        return this.familyStorage.usage(this.user(request).id);
+    }
     summary() { return this.familyStorage.familySummary(); }
     allocateEqual(body, request) {
         return this.familyStorage.allocateEqual(this.user(request).id, body.userIds);
@@ -59,13 +62,23 @@ let FamilyStorageController = class FamilyStorageController {
 };
 exports.FamilyStorageController = FamilyStorageController;
 __decorate([
+    (0, common_1.Get)('me'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER, auth_types_1.Role.TEMPORARY_USER),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], FamilyStorageController.prototype, "myUsage", null);
+__decorate([
     (0, common_1.Get)('summary'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], FamilyStorageController.prototype, "summary", null);
 __decorate([
     (0, common_1.Post)('allocate-equal'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Body)()),
     __param(1, (0, common_1.Req)()),
     __metadata("design:type", Function),
@@ -74,6 +87,7 @@ __decorate([
 ], FamilyStorageController.prototype, "allocateEqual", null);
 __decorate([
     (0, common_1.Get)('users/:id'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
@@ -81,6 +95,7 @@ __decorate([
 ], FamilyStorageController.prototype, "usage", null);
 __decorate([
     (0, common_1.Put)('users/:id/quota'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
     __param(2, (0, common_1.Req)()),
@@ -90,7 +105,6 @@ __decorate([
 ], FamilyStorageController.prototype, "setQuota", null);
 exports.FamilyStorageController = FamilyStorageController = __decorate([
     (0, common_1.Controller)('family/storage'),
-    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),
     __metadata("design:paramtypes", [family_storage_service_1.FamilyStorageService])
 ], FamilyStorageController);
 //# sourceMappingURL=family-storage.controller.js.map

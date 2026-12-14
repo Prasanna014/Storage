@@ -10,6 +10,7 @@ interface MetadataArtifactMap {
     folderPermissions: unknown[];
     quotas: unknown[];
     versions: unknown[];
+    userVaults?: unknown[];
     storageManifest: Record<string, unknown> | null;
 }
 export interface RecoveryBundle {

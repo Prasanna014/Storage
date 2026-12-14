@@ -8,6 +8,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthService = void 0;
 const common_1 = require("@nestjs/common");
@@ -18,8 +21,10 @@ const fs_1 = require("fs");
 const path_1 = require("path");
 const auth_types_1 = require("./auth.types");
 const durable_fs_1 = require("./durable-fs");
+const user_vault_service_1 = require("./user-vault.service");
 let AuthService = class AuthService {
     jwtService;
+    userVault;
     root = (0, path_1.resolve)(process.env.MYNAS_DATA_ROOT ?? (0, path_1.join)(process.cwd(), 'data'));
     systemRoot = (0, path_1.join)(this.root, '.nas-system');
     usersPath = (0, path_1.join)(this.root, '.mynas-users.json');
@@ -28,8 +33,9 @@ let AuthService = class AuthService {
     auditPath = (0, path_1.join)(this.root, '.mynas-auth-audit.jsonl');
     loginAttempts = new Map();
     otpRequests = new Map();
-    constructor(jwtService) {
+    constructor(jwtService, userVault) {
         this.jwtService = jwtService;
+        this.userVault = userVault;
         (0, fs_1.mkdirSync)(this.root, { recursive: true });
         (0, fs_1.mkdirSync)(this.systemRoot, { recursive: true, mode: 0o700 });
         if (!(0, fs_1.existsSync)(this.revokedTokensPath))
@@ -52,6 +58,7 @@ let AuthService = class AuthService {
         }
         this.loginAttempts.delete(`${ipAddress}:${normalized}`);
         this.assertUserActive(user);
+        this.userVault?.onUserPasswordVerified(user.id, user.username, password);
         const accessToken = await this.issueAccessToken(user);
         this.audit('auth.login_succeeded', user.id, ipAddress, 'success');
         return { accessToken, user: this.toPublicUser(user) };
@@ -155,6 +162,7 @@ let AuthService = class AuthService {
         target.passwordSetupRequired = false;
         target.sessionVersion = (target.sessionVersion ?? 0) + 1;
         this.writeJson(this.usersPath, users);
+        this.userVault?.syncPasswordWrap(target.id, target.username, newPassword);
         this.audit('auth.password_reset_completed', target.id, ipAddress, 'method=otp;sessionsRevoked=true');
     }
     async issueStreamTicket(user, fileId) {
@@ -251,6 +259,10 @@ let AuthService = class AuthService {
         };
         users.push(user);
         this.writeJson(this.usersPath, users);
+        const enableVault = input.folderEncryptionEnabled ?? (process.env.MYNAS_USER_VAULT_DEFAULT === 'true');
+        if (enableVault) {
+            this.userVault?.enableVaultForUser(user.id, user.username, input.password);
+        }
         this.audit(user.role === auth_types_1.Role.TEMPORARY_USER ? 'user.temp_created' : 'user.created', actorId, ipAddress, `user=${user.id};username=${user.username};role=${user.role};createdBy=${actorUsername ?? actorId};enabled=${user.enabled}`);
         return this.toManagedUser(user);
     }
@@ -356,8 +368,10 @@ let AuthService = class AuthService {
             user.displayName = input.displayName.trim();
         if (input.permissions !== undefined)
             user.permissions = { ...(user.permissions ?? {}), ...input.permissions };
-        if (input.password !== undefined)
+        if (input.password !== undefined) {
             user.passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
+            this.userVault?.syncPasswordWrap(user.id, user.username, input.password);
+        }
         if (securityChanged)
             user.sessionVersion = (user.sessionVersion ?? 0) + 1;
         this.writeJson(this.usersPath, users);
@@ -381,6 +395,7 @@ let AuthService = class AuthService {
         user.passwordSetupRequired = true;
         user.sessionVersion = (user.sessionVersion ?? 0) + 1;
         this.writeJson(this.usersPath, users);
+        this.userVault?.syncPasswordWrap(user.id, user.username, temporaryPassword);
         this.audit('user.password_reset', actorId, ipAddress, `user=${user.id};sessionsRevoked=true`);
         return this.toManagedUser(user);
     }
@@ -395,6 +410,7 @@ let AuthService = class AuthService {
         user.passwordSetupRequired = false;
         user.sessionVersion = (user.sessionVersion ?? 0) + 1;
         this.writeJson(this.usersPath, users);
+        this.userVault?.syncPasswordWrap(user.id, user.username, password);
         this.audit('auth.password_setup_completed', user.id, ipAddress, 'success');
     }
     async changePassword(userId, currentPassword, newPassword, ipAddress) {
@@ -409,6 +425,7 @@ let AuthService = class AuthService {
         user.passwordSetupRequired = false;
         user.sessionVersion = (user.sessionVersion ?? 0) + 1;
         this.writeJson(this.usersPath, users);
+        this.userVault?.syncPasswordWrap(user.id, user.username, newPassword, currentPassword);
         this.audit('auth.password_changed', user.id, ipAddress, 'success;sessionsRevoked=true');
     }
     deleteUser(id, actorId, ipAddress) {
@@ -524,6 +541,11 @@ let AuthService = class AuthService {
                 createdAt: new Date().toISOString(),
                 sessionVersion: 0,
             }]);
+        if (process.env.MYNAS_USER_VAULT_DEFAULT === 'true') {
+            const bootstrapped = this.readUsers()[0];
+            if (bootstrapped)
+                this.userVault?.enableVaultForUser(bootstrapped.id, bootstrapped.username, password);
+        }
     }
     assertUserActive(user) {
         if (!user.enabled || (user.expiresAt && new Date(user.expiresAt).getTime() <= Date.now())) {
@@ -619,6 +641,8 @@ let AuthService = class AuthService {
 exports.AuthService = AuthService;
 exports.AuthService = AuthService = __decorate([
     (0, common_1.Injectable)(),
-    __metadata("design:paramtypes", [jwt_1.JwtService])
+    __param(1, (0, common_1.Optional)()),
+    __metadata("design:paramtypes", [jwt_1.JwtService,
+        user_vault_service_1.UserVaultService])
 ], AuthService);
 //# sourceMappingURL=auth.service.js.map

@@ -8,6 +8,9 @@ import { BackupProgressController } from './backup-progress.controller';
 import { BackupProgressService } from './backup-progress.service';
 import { DatabaseService } from './database.service';
 import { DatabaseController } from './database.controller';
+import { DriveLockController } from './drive-lock.controller';
+import { DriveLockGuard } from './drive-lock.guard';
+import { DriveLockService } from './drive-lock.service';
 import { FamilyStorageController } from './family-storage.controller';
 import { FamilyStorageService } from './family-storage.service';
 import { HardwareHealthController } from './hardware-health.controller';
@@ -24,6 +27,8 @@ import { StorageManagerController } from './storage-manager.controller';
 import { StorageManagerService } from './storage-manager.service';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
+import { UserVaultController } from './user-vault.controller';
+import { UserVaultService } from './user-vault.service';
 import { UsersController } from './users.controller';
 
 @Module({
@@ -41,9 +46,12 @@ import { UsersController } from './users.controller';
     OnboardingController,
     HardwareHealthController,
     BackupProgressController,
+    DriveLockController,
+    UserVaultController,
   ],
   providers: [
     DatabaseService,
+    UserVaultService,
     RecoveryService,
     NasService,
     AuthService,
@@ -54,7 +62,9 @@ import { UsersController } from './users.controller';
     OnboardingService,
     HardwareHealthService,
     BackupProgressService,
+    DriveLockService,
     { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useClass: DriveLockGuard },
   ],
 })
 export class AppModule {}

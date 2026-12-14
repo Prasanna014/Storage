@@ -159,6 +159,7 @@ export declare class NasController {
             humanReadableFiles: number;
             legacyUuidFiles: number;
             sha256ProtectedFiles: number;
+            encryptedFiles: number;
         };
         offlineArtifacts: {
             readmeReady: boolean;
@@ -205,6 +206,7 @@ export declare class NasController {
                 humanReadableFiles: number;
                 legacyUuidFiles: number;
                 sha256ProtectedFiles: number;
+                encryptedFiles: number;
             };
             offlineArtifacts: {
                 readmeReady: boolean;
@@ -232,6 +234,7 @@ export declare class NasController {
             humanReadableFiles: number;
             legacyUuidFiles: number;
             sha256ProtectedFiles: number;
+            encryptedFiles: number;
         };
         offlineArtifacts: {
             readmeReady: boolean;
@@ -415,6 +418,23 @@ export declare class NasController {
     }>;
     createFolder(request: AuthenticatedRequest, body: CreateFolderDto): NasFile;
     rootFolderChildren(request: AuthenticatedRequest, parentId?: string): NasFile[];
+    ownedFolders(request: AuthenticatedRequest): {
+        displayPath: string;
+        id: string;
+        name: string;
+        type: "image" | "video" | "document" | "audio" | "archive" | "other";
+        size: number;
+        sha256?: string;
+        source?: "web" | "mobile-backup" | "api";
+        modifiedAt: string;
+        owner: string;
+        ownerId: string;
+        parentId?: string;
+        relativePath?: string;
+        shared: boolean;
+        isFolder?: boolean;
+        encrypted?: boolean;
+    }[];
     folderChildren(request: AuthenticatedRequest, id: string): NasFile[];
     listFolderPermissions(request: AuthenticatedRequest, id: string): import("./nas.service").FolderPermission[];
     grantFolderPermission(request: AuthenticatedRequest, id: string, body: FolderPermissionDto): import("./nas.service").FolderPermission;

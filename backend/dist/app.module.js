@@ -17,6 +17,9 @@ const backup_progress_controller_1 = require("./backup-progress.controller");
 const backup_progress_service_1 = require("./backup-progress.service");
 const database_service_1 = require("./database.service");
 const database_controller_1 = require("./database.controller");
+const drive_lock_controller_1 = require("./drive-lock.controller");
+const drive_lock_guard_1 = require("./drive-lock.guard");
+const drive_lock_service_1 = require("./drive-lock.service");
 const family_storage_controller_1 = require("./family-storage.controller");
 const family_storage_service_1 = require("./family-storage.service");
 const hardware_health_controller_1 = require("./hardware-health.controller");
@@ -33,6 +36,8 @@ const storage_manager_controller_1 = require("./storage-manager.controller");
 const storage_manager_service_1 = require("./storage-manager.service");
 const notifications_controller_1 = require("./notifications.controller");
 const notifications_service_1 = require("./notifications.service");
+const user_vault_controller_1 = require("./user-vault.controller");
+const user_vault_service_1 = require("./user-vault.service");
 const users_controller_1 = require("./users.controller");
 let AppModule = class AppModule {
 };
@@ -53,9 +58,12 @@ exports.AppModule = AppModule = __decorate([
             onboarding_controller_1.OnboardingController,
             hardware_health_controller_1.HardwareHealthController,
             backup_progress_controller_1.BackupProgressController,
+            drive_lock_controller_1.DriveLockController,
+            user_vault_controller_1.UserVaultController,
         ],
         providers: [
             database_service_1.DatabaseService,
+            user_vault_service_1.UserVaultService,
             recovery_service_1.RecoveryService,
             nas_service_1.NasService,
             auth_service_1.AuthService,
@@ -66,7 +74,9 @@ exports.AppModule = AppModule = __decorate([
             onboarding_service_1.OnboardingService,
             hardware_health_service_1.HardwareHealthService,
             backup_progress_service_1.BackupProgressService,
+            drive_lock_service_1.DriveLockService,
             { provide: core_1.APP_GUARD, useClass: auth_guard_1.AuthGuard },
+            { provide: core_1.APP_GUARD, useClass: drive_lock_guard_1.DriveLockGuard },
         ],
     })
 ], AppModule);

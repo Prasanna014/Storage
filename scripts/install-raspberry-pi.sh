@@ -65,7 +65,7 @@ install -o root -g root -m 0750 "${REPOSITORY_ROOT}/infrastructure/raspberry-pi/
 install -o root -g root -m 0440 "${REPOSITORY_ROOT}/infrastructure/raspberry-pi/mynas-storage-unlock.sudoers" /etc/sudoers.d/mynas-storage-unlock
 
 sudo -u mynas npm --prefix "${INSTALL_ROOT}/backend" ci
-sudo -u mynas env DATABASE_URL="postgresql://mynas:build-only@127.0.0.1:5432/mynas?schema=public" npm --prefix "${INSTALL_ROOT}/backend" run prisma:generate
+sudo -u mynas env DATABASE_URL="postgresql://mynas:build-only@127.0.0.1:5432/mynas?schema=public" npm --prefix "${INSTALL_ROOT}/backend" run prisma:generate || echo "Skipping optional Prisma client generation (Dual-Mirror JSON mode active)"
 sudo -u mynas npm --prefix "${INSTALL_ROOT}/backend" run build
 sudo -u mynas npm --prefix "${INSTALL_ROOT}/backend" prune --omit=dev
 
@@ -95,6 +95,7 @@ MYNAS_WEB_ROOT=${INSTALL_ROOT}/frontend/web
 CORS_ORIGIN=http://mynas.local:3000
 JWT_SECRET=$(openssl rand -base64 48)
 MYNAS_STORAGE_MASTER_KEY=$(openssl rand -base64 32)
+MYNAS_USER_VAULT_DEFAULT=true
 MYNAS_STORAGE_UNLOCK_ENABLED=false
 MYNAS_STORAGE_UNLOCK_HELPER=
 MYNAS_INITIAL_ADMIN_USERNAME=${ADMIN_USERNAME}

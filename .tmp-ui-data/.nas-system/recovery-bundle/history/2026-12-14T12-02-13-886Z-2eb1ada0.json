@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 2,
+  "bundleId": "2eb1ada0-76af-4233-9470-d4bca3d6450d",
+  "createdAt": "2026-12-14T12:02:13.886Z",
+  "applianceName": "MyNAS Home",
+  "artifactChecksums": {
+    "users": "7827835ef947a1a187e1b224ff090c74a7d1db48eb84404e502f78f07bef94ce",
+    "files": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "trash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "favorites": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "shares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "familyShares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "folderPermissions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "quotas": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "versions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "storageManifest": "8432d16446b2c3a61a6f3793d55681d5a1daeb1123de5ab8c91fadf9cb6e2362"
+  },
+  "counts": {
+    "users": 2,
+    "files": 0,
+    "folders": 0,
+    "trash": 0,
+    "shares": 0,
+    "familyShares": 0,
+    "quotas": 0
+  },
+  "artifacts": {
+    "users": [
+      {
+        "id": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "username": "ui-admin",
+        "displayName": "ui-admin",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$cAor9zzlRMwCz8TGxeGHPw$UWwzbq0E9/uHTXaaBrvGVLeO5FB0l/fTeHwYjW0SVYg",
+        "role": "ADMIN",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdAt": "2026-12-14T09:08:06.573Z",
+        "sessionVersion": 0
+      },
+      {
+        "id": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+        "username": "test01",
+        "displayName": "Testinguser",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$dfWtIDPJaxdrPaWTA6oHaA$CIqjFCLI84vw4XZSAZZgx2l7bEh7lFz95u2tHOnQVL0",
+        "role": "FAMILY_USER",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdByUserId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "createdByUsername": "ui-admin",
+        "permissions": {
+          "canCreateTempUsers": true,
+          "canManageOwnTempUsers": true,
+          "canCreateShares": true
+        },
+        "createdAt": "2026-12-14T11:18:28.720Z",
+        "sessionVersion": 1
+      }
+    ],
+    "files": [],
+    "trash": [],
+    "favorites": [],
+    "shares": [],
+    "familyShares": [],
+    "folderPermissions": [],
+    "quotas": [],
+    "versions": [],
+    "storageManifest": {
+      "schemaVersion": 1,
+      "storageId": "23cb7ac8-ef3a-4243-af76-89c6a37c8fe2",
+      "rootBasename": ".tmp-ui-data",
+      "filesystem": {
+        "device": "1794800302",
+        "uuid": null
+      },
+      "registeredAt": "2026-12-14T09:08:06.304Z",
+      "lastSeenAt": "2026-12-14T11:37:13.602Z"
+    }
+  },
+  "bundleSha256": "235306663c6379ea0701c2a2acab39330e37df377d551c83c21e076b5e527db0"
+}

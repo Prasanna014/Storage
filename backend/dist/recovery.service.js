@@ -31,6 +31,7 @@ let RecoveryService = class RecoveryService {
         folderPermissions: (0, path_1.join)(this.systemRoot, 'folder-permissions.json'),
         quotas: (0, path_1.join)(this.systemRoot, 'storage-quotas.json'),
         versions: (0, path_1.join)(this.systemRoot, 'file-versions.json'),
+        userVaults: (0, path_1.join)(this.systemRoot, 'user-vaults.json'),
         storageManifest: (0, path_1.join)(this.systemRoot, 'storage.json'),
     };
     onModuleInit() {
@@ -170,6 +171,9 @@ let RecoveryService = class RecoveryService {
         this.atomicWriteJson(this.artifactPaths.folderPermissions, bundle.artifacts.folderPermissions);
         this.atomicWriteJson(this.artifactPaths.quotas, bundle.artifacts.quotas);
         this.atomicWriteJson(this.artifactPaths.versions, bundle.artifacts.versions);
+        if (Array.isArray(bundle.artifacts.userVaults)) {
+            this.atomicWriteJson(this.artifactPaths.userVaults, bundle.artifacts.userVaults);
+        }
         if (bundle.artifacts.storageManifest) {
             this.atomicWriteJson(this.artifactPaths.storageManifest, bundle.artifacts.storageManifest);
         }
@@ -237,6 +241,7 @@ let RecoveryService = class RecoveryService {
             folderPermissions: this.readArray(this.artifactPaths.folderPermissions),
             quotas: this.readArray(this.artifactPaths.quotas),
             versions: this.readArray(this.artifactPaths.versions),
+            userVaults: this.readArray(this.artifactPaths.userVaults),
             storageManifest: this.readObject(this.artifactPaths.storageManifest),
         };
         const artifactChecksums = {};
@@ -377,6 +382,8 @@ let RecoveryService = class RecoveryService {
                     walk(fullPath, rel);
                 }
                 else if (entry.isFile()) {
+                    if (entry.name === 'MYNAS_VAULT_KEY.json')
+                        continue;
                     const info = (0, fs_1.statSync)(fullPath);
                     results.push({ fullPath, relativePath: rel, size: info.size, mtime: info.mtime.toISOString() });
                 }

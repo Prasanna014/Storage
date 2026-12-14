@@ -2,6 +2,7 @@ import { AuthenticatedUser } from './auth.types';
 import { FamilyStorageService } from './family-storage.service';
 import { AuthService } from './auth.service';
 import { RecoveryService } from './recovery.service';
+import { UserVaultService } from './user-vault.service';
 export interface NasFile {
     id: string;
     name: string;
@@ -16,6 +17,7 @@ export interface NasFile {
     relativePath?: string;
     shared: boolean;
     isFolder?: boolean;
+    encrypted?: boolean;
 }
 export interface TrashedFile {
     file: NasFile;
@@ -103,6 +105,7 @@ export declare class NasService {
     private readonly familyStorage;
     private readonly authService;
     private readonly recoveryService?;
+    private readonly userVault?;
     private readonly root;
     private readonly startedAt;
     private readonly filesRoot;
@@ -130,7 +133,7 @@ export declare class NasService {
     private readonly auditPath;
     private readonly activeUploadWrites;
     private readonly maxUploadBytes;
-    constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined);
+    constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined, userVault?: UserVaultService | undefined);
     health(): {
         deviceName: string;
         status: string;
@@ -209,6 +212,24 @@ export declare class NasService {
         unindexedContent: string[];
     };
     listFiles(user: AuthenticatedUser, query?: string, type?: NasFile['type']): NasFile[];
+    listOwnedFolders(user: AuthenticatedUser): {
+        displayPath: string;
+        id: string;
+        name: string;
+        type: "image" | "video" | "document" | "audio" | "archive" | "other";
+        size: number;
+        sha256?: string;
+        source?: "web" | "mobile-backup" | "api";
+        modifiedAt: string;
+        owner: string;
+        ownerId: string;
+        parentId?: string;
+        relativePath?: string;
+        shared: boolean;
+        isFolder?: boolean;
+        encrypted?: boolean;
+    }[];
+    assertOwnsFolders(user: AuthenticatedUser, folderIds?: string[]): void;
     listFolderChildren(user: AuthenticatedUser, parentId?: string): NasFile[];
     addFile(user: AuthenticatedUser, name: string, content: Buffer, mimeType?: string, type?: NasFile['type'], parentId?: string): NasFile;
     createUpload(user: AuthenticatedUser, name: string, expectedSize: number, mimeType?: string, parentId?: string): {
@@ -386,6 +407,7 @@ export declare class NasService {
             humanReadableFiles: number;
             legacyUuidFiles: number;
             sha256ProtectedFiles: number;
+            encryptedFiles: number;
         };
         offlineArtifacts: {
             readmeReady: boolean;
@@ -432,6 +454,7 @@ export declare class NasService {
                 humanReadableFiles: number;
                 legacyUuidFiles: number;
                 sha256ProtectedFiles: number;
+                encryptedFiles: number;
             };
             offlineArtifacts: {
                 readmeReady: boolean;
@@ -439,6 +462,17 @@ export declare class NasService {
             };
             recommendation: string;
         };
+    };
+    userVaultFileCounts(userId: string): {
+        totalOwnedFiles: number;
+        encryptedFileCount: number;
+        unencryptedFileCount: number;
+    };
+    encryptExistingUserFiles(user: AuthenticatedUser): {
+        encryptedCount: number;
+    };
+    decryptExistingUserFiles(user: AuthenticatedUser): {
+        decryptedCount: number;
     };
     refreshOfflinePortableCatalog(): void;
     private detectFilesystemPortability;
@@ -457,7 +491,7 @@ export declare class NasService {
     previewFile(user: AuthenticatedUser, id: string): {
         file: NasFile;
         mimeType: string;
-        stream: import("fs").ReadStream;
+        stream: import("stream").Readable | import("fs").ReadStream;
     };
     snapshotFile(user: AuthenticatedUser, id: string): FileVersion;
     listFileVersions(user: AuthenticatedUser, id: string): FileVersion[];
@@ -491,6 +525,14 @@ export declare class NasService {
     listFamilyShares(user: AuthenticatedUser, fileId: string): FamilyShare[];
     revokeFamilyShare(user: AuthenticatedUser, fileId: string, shareId: string): FamilyShare;
     receivedFamilyShares(user: AuthenticatedUser): NasFile[];
+    listSharedItemsForRecipient(recipientUserId: string): {
+        id: string;
+        name: string;
+        displayPath: string;
+        isFolder: boolean;
+        permission: string;
+        expiresAt?: string;
+    }[];
     publicShareMetadata(token: string): {
         name: string;
         type: "image" | "video" | "document" | "audio" | "archive" | "other";
@@ -501,16 +543,16 @@ export declare class NasService {
     };
     publicShareDownload(token: string): {
         file: NasFile;
-        stream: import("fs").ReadStream;
+        stream: import("stream").Readable | import("fs").ReadStream;
     };
     download(user: AuthenticatedUser, id: string): {
         file: NasFile;
-        stream: import("fs").ReadStream;
+        stream: import("stream").Readable | import("fs").ReadStream;
     };
     mediaStream(user: AuthenticatedUser, id: string, range?: string, quality?: 'auto' | '720p' | 'original'): {
         file: NasFile;
         mimeType: string;
-        stream: import("fs").ReadStream;
+        stream: import("stream").Readable | import("fs").ReadStream;
         total: number;
         start: number;
         end: number;
@@ -572,6 +614,7 @@ export declare class NasService {
     private readBackupJobs;
     private writeBackupJobs;
     private backupRoot;
+    private renameWithRetry;
     private copyDataTree;
     private copyAndHash;
     private hashFile;

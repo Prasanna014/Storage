@@ -17,9 +17,15 @@ export declare class FamilyStorageService {
         usedBytes: number;
         reservedBytes: number;
         remainingBytes: number | null;
+        usedPercent: number | null;
+        driveTotalBytes: number;
     };
     familySummary(): {
         totalBytes: number;
+        allocatedBytes: number;
+        unallocatedBytes: number;
+        totalUsedBytes: number;
+        allocatedMemberCount: number;
         users: {
             user: {
                 id: string;
@@ -35,18 +41,27 @@ export declare class FamilyStorageService {
                 usedBytes: number;
                 reservedBytes: number;
                 remainingBytes: number | null;
+                usedPercent: number | null;
+                driveTotalBytes: number;
             };
         }[];
     };
+    assertQuotaAvailableForNewUser(limitBytes: number): void;
     setQuota(actorId: string, userId: string, limitBytes: number): {
         userId: string;
         quotaBytes: number | null;
         usedBytes: number;
         reservedBytes: number;
         remainingBytes: number | null;
+        usedPercent: number | null;
+        driveTotalBytes: number;
     };
     allocateEqual(actorId: string, userIds?: string[]): {
         totalBytes: number;
+        allocatedBytes: number;
+        unallocatedBytes: number;
+        totalUsedBytes: number;
+        allocatedMemberCount: number;
         users: {
             user: {
                 id: string;
@@ -62,6 +77,8 @@ export declare class FamilyStorageService {
                 usedBytes: number;
                 reservedBytes: number;
                 remainingBytes: number | null;
+                usedPercent: number | null;
+                driveTotalBytes: number;
             };
         }[];
     };

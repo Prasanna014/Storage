@@ -1,28 +1,29 @@
 {
   "schemaVersion": 2,
-  "bundleId": "f5647d7f-429c-4ce3-8e86-27f456f4adc2",
-  "createdAt": "2026-12-14T11:07:48.933Z",
+  "bundleId": "6c4a8fae-27f1-4c19-9f10-10ddbd857c52",
+  "createdAt": "2026-12-14T12:37:00.997Z",
   "applianceName": "MyNAS Home",
   "artifactChecksums": {
-    "users": "7cc98e29c6ec9959f3660f9079c45e44df89cf6a754e27828b203aee21508097",
+    "users": "7827835ef947a1a187e1b224ff090c74a7d1db48eb84404e502f78f07bef94ce",
     "files": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "trash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "favorites": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "shares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "familyShares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "folderPermissions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "quotas": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "quotas": "3ea0b3af72fbbe4343d861978611d159125255f98c72253a6ca0d1a33f2f19a3",
     "versions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "storageManifest": "9510f0870c8e39705146063afb00b6b7ddf715db7632244170fb8fe114d4710d"
+    "userVaults": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "storageManifest": "ff0bb4170c6881bd110499acb7e2881694ccf7798d8c9b5bf98980ec4a5a8312"
   },
   "counts": {
-    "users": 1,
+    "users": 2,
     "files": 0,
     "folders": 0,
     "trash": 0,
     "shares": 0,
     "familyShares": 0,
-    "quotas": 0
+    "quotas": 2
   },
   "artifacts": {
     "users": [
@@ -36,6 +37,24 @@
         "passwordSetupRequired": false,
         "createdAt": "2026-12-14T09:08:06.573Z",
         "sessionVersion": 0
+      },
+      {
+        "id": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+        "username": "test01",
+        "displayName": "Testinguser",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$dfWtIDPJaxdrPaWTA6oHaA$CIqjFCLI84vw4XZSAZZgx2l7bEh7lFz95u2tHOnQVL0",
+        "role": "FAMILY_USER",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdByUserId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "createdByUsername": "ui-admin",
+        "permissions": {
+          "canCreateTempUsers": true,
+          "canManageOwnTempUsers": true,
+          "canCreateShares": true
+        },
+        "createdAt": "2026-12-14T11:18:28.720Z",
+        "sessionVersion": 1
       }
     ],
     "files": [],
@@ -44,8 +63,22 @@
     "shares": [],
     "familyShares": [],
     "folderPermissions": [],
-    "quotas": [],
+    "quotas": [
+      {
+        "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "limitBytes": 255576242176,
+        "allocatedBy": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "updatedAt": "2026-12-14T12:05:45.283Z"
+      },
+      {
+        "userId": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+        "limitBytes": 255576242176,
+        "allocatedBy": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "updatedAt": "2026-12-14T12:05:45.283Z"
+      }
+    ],
     "versions": [],
+    "userVaults": [],
     "storageManifest": {
       "schemaVersion": 1,
       "storageId": "23cb7ac8-ef3a-4243-af76-89c6a37c8fe2",
@@ -55,8 +88,8 @@
         "uuid": null
       },
       "registeredAt": "2026-12-14T09:08:06.304Z",
-      "lastSeenAt": "2026-12-14T11:07:48.806Z"
+      "lastSeenAt": "2026-12-14T12:37:00.891Z"
     }
   },
-  "bundleSha256": "930dfc60164d26b23a790915b5ad73a8712bcfe3ce9765c671a8f27c33388403"
+  "bundleSha256": "2b653588f01da4292bd063ec0518d3a6090ba94af671c59675489cbec7bf6ab7"
 }

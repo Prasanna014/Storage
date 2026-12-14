@@ -1,11 +1,29 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, UnauthorizedException } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsISO8601, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
 import { Request } from 'express';
 import { Roles } from './auth.decorators';
 import { AuthService } from './auth.service';
 import { AuthenticatedUser, Role } from './auth.types';
 import { FamilyStorageService } from './family-storage.service';
+import { NasService } from './nas.service';
 
 class UserPermissionsDto {
   @IsOptional() @IsBoolean() canCreateTempUsers?: boolean;
@@ -21,9 +39,16 @@ class CreateUserDto {
   @IsString() @MinLength(12) @MaxLength(512) password!: string;
   @IsEnum(Role) role!: Role;
   @IsOptional() @IsISO8601() expiresAt?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(720) durationHours?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) quotaBytes?: number;
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @IsBoolean() passwordSetupRequired?: boolean;
   @IsOptional() @ValidateNested() @Type(() => UserPermissionsDto) permissions?: UserPermissionsDto;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('4', { each: true }) sharedFolderIds?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('4', { each: true }) sharedFileIds?: string[];
+  @IsOptional() @IsIn(['VIEW', 'DOWNLOAD']) sharePermission?: 'VIEW' | 'DOWNLOAD';
+  @IsOptional() @IsBoolean() allowUpload?: boolean;
+  @IsOptional() @IsBoolean() folderEncryptionEnabled?: boolean;
 }
 
 class CreateDelegatedTempUserDto {
@@ -32,7 +57,13 @@ class CreateDelegatedTempUserDto {
   @IsOptional() @IsString() @MaxLength(160) email?: string;
   @IsOptional() @IsString() @MaxLength(32) phone?: string;
   @IsString() @MinLength(12) @MaxLength(512) password!: string;
-  @IsISO8601() expiresAt!: string;
+  @IsOptional() @IsISO8601() expiresAt?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(168) durationHours?: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('4', { each: true }) sharedFolderIds?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('4', { each: true }) sharedFileIds?: string[];
+  @IsOptional() @IsIn(['VIEW', 'DOWNLOAD']) sharePermission?: 'VIEW' | 'DOWNLOAD';
+  @IsOptional() @IsBoolean() allowUpload?: boolean;
+  @IsOptional() @IsBoolean() folderEncryptionEnabled?: boolean;
 }
 
 class UpdateUserDto {
@@ -52,49 +83,118 @@ class ResetPasswordDto {
 }
 
 class ExtendTempUserDto {
-  @IsISO8601() expiresAt!: string;
+  @IsOptional() @IsISO8601() expiresAt?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(720) durationHours?: number;
+}
+
+class PromoteAdminDto {
+  @IsOptional() @IsBoolean() transferOwnership?: boolean;
 }
 
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
 
 @Controller('users')
 export class UsersController {
-  constructor(private readonly authService: AuthService, private readonly familyStorage: FamilyStorageService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly familyStorage: FamilyStorageService,
+    private readonly nasService: NasService,
+  ) {}
 
   @Get()
   @Roles(Role.ADMIN)
-  list() { return this.authService.listUsers(); }
+  list() {
+    return this.authService.listUsers().map((u) => ({
+      ...u,
+      sharedItems: u.role === Role.TEMPORARY_USER ? this.nasService.listSharedItemsForRecipient(u.id) : [],
+    }));
+  }
 
   @Get('managed')
   @Roles(Role.ADMIN, Role.FAMILY_USER)
   listManaged(@Req() request: AuthenticatedRequest) {
-    return this.authService.listManagedUsers(this.user(request));
+    return this.authService.listManagedUsers(this.user(request)).map((u) => ({
+      ...u,
+      sharedItems: u.role === Role.TEMPORARY_USER ? this.nasService.listSharedItemsForRecipient(u.id) : [],
+    }));
   }
 
   @Post()
   @Roles(Role.ADMIN)
-  create(@Body() body: CreateUserDto, @Req() request: AuthenticatedRequest) {
+  async create(@Body() body: CreateUserDto, @Req() request: AuthenticatedRequest) {
     const actor = this.user(request);
-    return this.authService.createUser(body, actor.id, request.ip ?? 'unknown', actor.username).then((user) => {
-      this.familyStorage.provisionUser(user);
-      return user;
-    });
+    if (body.quotaBytes !== undefined) {
+      this.familyStorage.assertQuotaAvailableForNewUser(body.quotaBytes);
+    }
+    const expiresAt = body.role === Role.TEMPORARY_USER
+      ? this.resolveTempExpiry(body.expiresAt, body.durationHours)
+      : undefined;
+    if (body.role !== Role.TEMPORARY_USER && (body.expiresAt || body.durationHours)) {
+      throw new BadRequestException('Permanent users and administrators cannot have an expiry timeline');
+    }
+    if (body.role === Role.TEMPORARY_USER) {
+      this.nasService.assertOwnsFolders(actor, body.sharedFolderIds);
+    }
+
+    const created = await this.authService.createUser(
+      { ...body, expiresAt },
+      actor.id,
+      request.ip ?? 'unknown',
+      actor.username,
+    );
+    this.familyStorage.provisionUser(created);
+    if (body.quotaBytes !== undefined) {
+      this.familyStorage.setQuota(actor.id, created.id, body.quotaBytes);
+    }
+    if (created.role === Role.TEMPORARY_USER && expiresAt) {
+      this.applyTemporaryShares(actor, created.id, expiresAt, body);
+    }
+    return {
+      ...created,
+      usage: this.familyStorage.usage(created.id),
+      sharedItems: created.role === Role.TEMPORARY_USER ? this.nasService.listSharedItemsForRecipient(created.id) : [],
+    };
   }
 
   @Post('temporary')
   @Roles(Role.ADMIN, Role.FAMILY_USER)
-  createTemporary(@Body() body: CreateDelegatedTempUserDto, @Req() request: AuthenticatedRequest) {
+  async createTemporary(@Body() body: CreateDelegatedTempUserDto, @Req() request: AuthenticatedRequest) {
     const actor = this.user(request);
-    return this.authService.createDelegatedTempUser(actor, body, request.ip ?? 'unknown').then((user) => {
-      this.familyStorage.provisionUser(user);
-      return user;
-    });
+    const expiresAt = this.resolveTempExpiry(body.expiresAt, body.durationHours);
+    this.nasService.assertOwnsFolders(actor, body.sharedFolderIds);
+    const created = await this.authService.createDelegatedTempUser(
+      actor,
+      { ...body, expiresAt },
+      request.ip ?? 'unknown',
+    );
+    this.familyStorage.provisionUser(created);
+    this.applyTemporaryShares(actor, created.id, expiresAt, body);
+    return {
+      ...created,
+      sharedItems: this.nasService.listSharedItemsForRecipient(created.id),
+    };
+  }
+
+  @Post(':id/make-admin')
+  @Roles(Role.ADMIN)
+  async promoteToAdmin(@Param('id') id: string, @Body() body: PromoteAdminDto, @Req() request: AuthenticatedRequest) {
+    const actor = this.user(request);
+    const target = this.authService.getUser(id);
+    if (target.role === Role.TEMPORARY_USER) {
+      throw new BadRequestException('Temporary users cannot be promoted to administrator');
+    }
+    const promoted = await this.authService.updateUser(id, { role: Role.ADMIN }, actor.id, request.ip ?? 'unknown');
+    if (body.transferOwnership && actor.id !== id) {
+      await this.authService.updateUser(actor.id, { role: Role.FAMILY_USER }, actor.id, request.ip ?? 'unknown');
+    }
+    return promoted;
   }
 
   @Post(':id/extend')
   @Roles(Role.ADMIN, Role.FAMILY_USER)
   extendTemporary(@Param('id') id: string, @Body() body: ExtendTempUserDto, @Req() request: AuthenticatedRequest) {
-    return this.authService.extendTemporaryUser(this.user(request), id, body.expiresAt, request.ip ?? 'unknown');
+    const expiresAt = this.resolveTempExpiry(body.expiresAt, body.durationHours);
+    return this.authService.extendTemporaryUser(this.user(request), id, expiresAt, request.ip ?? 'unknown');
   }
 
   @Post(':id/revoke')
@@ -132,6 +232,38 @@ export class UsersController {
   @HttpCode(204)
   remove(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
     this.authService.deleteUser(id, this.user(request).id, request.ip ?? 'unknown');
+  }
+
+  private resolveTempExpiry(expiresAt?: string, durationHours?: number): string {
+    if (durationHours !== undefined) {
+      return new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString();
+    }
+    if (expiresAt) return expiresAt;
+    throw new BadRequestException('Select a duration (24h–7 days) or expiry date for temporary users');
+  }
+
+  private applyTemporaryShares(
+    actor: AuthenticatedUser,
+    recipientId: string,
+    expiresAt: string,
+    body: { sharedFolderIds?: string[]; sharedFileIds?: string[]; sharePermission?: 'VIEW' | 'DOWNLOAD'; allowUpload?: boolean },
+  ) {
+    const canDownload = (body.sharePermission ?? 'DOWNLOAD') === 'DOWNLOAD';
+    const canUpload = Boolean(body.allowUpload);
+    for (const folderId of body.sharedFolderIds ?? []) {
+      try {
+        this.nasService.grantFolderPermission(actor, folderId, recipientId, canDownload, canUpload, expiresAt);
+      } catch {
+        // Ignore non-owned folder IDs safely
+      }
+    }
+    for (const fileId of body.sharedFileIds ?? []) {
+      try {
+        this.nasService.createFamilyShare(actor, fileId, recipientId, body.sharePermission ?? 'DOWNLOAD', expiresAt);
+      } catch {
+        // Ignore non-owned file IDs safely
+      }
+    }
   }
 
   private user(request: AuthenticatedRequest) {

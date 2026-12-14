@@ -91,6 +91,11 @@ async function apiRequest(path, options = {}) {
     signOut(false);
     throw new Error('Session expired. Please sign in again.');
   }
+  if (response.status === 423) {
+    const body = await response.json().catch(() => ({}));
+    promptDriveUnlock(body);
+    throw new Error(body.message || 'Storage drive is locked. Enter the drive password to continue.');
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     const msg = Array.isArray(body.message) ? body.message.join(', ') : body.message;
@@ -991,21 +996,35 @@ function refreshLiveBackupDom() {
   });
 }
 
+let latestFamilyPool = null;
+
 /* ---------------- TOPBAR & SIDEBAR TELEMETRY ---------------- */
 async function refreshShellTelemetry() {
   try {
-    const [health, storage] = await Promise.all([apiRequest('/health'), apiRequest('/storage')]);
+    const [health, storage, myUsage] = await Promise.all([
+      apiRequest('/health'),
+      apiRequest('/storage'),
+      apiRequest('/family/storage/me').catch(() => null),
+    ]);
     const pill = $('#nas-status-pill');
     const txt = $('#nas-status-text');
     pill.className = `nas-pill ${health.status === 'online' ? 'online' : 'degraded'}`;
     txt.textContent = health.status === 'online' ? `${health.deviceName} · Online` : `${health.deviceName} · ${health.status}`;
 
-    const pct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
-    $('#mini-storage-pct').textContent = `${pct}%`;
+    const hasPersonalQuota = myUsage && myUsage.quotaBytes !== null;
+    const isPersonalView = currentUser?.role !== 'ADMIN' || hasPersonalQuota;
+    const used = isPersonalView && myUsage ? myUsage.usedBytes : storage.usedBytes;
+    const cap = hasPersonalQuota ? myUsage.quotaBytes : storage.totalBytes;
+    const pct = cap ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+    $('#mini-storage-pct').textContent = hasPersonalQuota ? `${pct}%` : (currentUser?.role === 'ADMIN' ? `${pct}%` : formatBytes(used));
     const bar = $('#mini-storage-bar');
     bar.style.width = `${pct}%`;
     bar.className = `progress-fill ${pct > 90 ? 'danger' : pct > 75 ? 'warn' : ''}`;
-    $('#mini-storage-text').textContent = `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.totalBytes)} used`;
+    $('#mini-storage-text').textContent = hasPersonalQuota
+      ? `My Quota: ${formatBytes(used)} of ${formatBytes(cap)} (${formatBytes(myUsage.remainingBytes)} left)`
+      : currentUser?.role === 'ADMIN'
+        ? `Drive: ${formatBytes(storage.usedBytes)} of ${formatBytes(storage.totalBytes)} used`
+        : `My Storage Used: ${formatBytes(used)} (Unlimited)`;
   } catch {
     $('#nas-status-pill').className = 'nas-pill offline';
     $('#nas-status-text').textContent = 'Offline';
@@ -1027,7 +1046,7 @@ async function refreshShellTelemetry() {
 async function renderDashboard() {
   showView('dashboard');
   const root = $('#dashboard-view');
-  const [storage, health, files, members, recovery, cleanup, activeBackup] = await Promise.all([
+  const [storage, health, files, members, recovery, cleanup, activeBackup, myUsage] = await Promise.all([
     apiRequest('/storage'),
     apiRequest('/health'),
     apiRequest('/files'),
@@ -1035,15 +1054,21 @@ async function renderDashboard() {
     currentUser.role === 'ADMIN' ? apiRequest('/recovery/status').catch(() => null) : Promise.resolve(null),
     apiRequest('/files/backup-cleanup-suggestions').catch(() => null),
     apiRequest('/backup-progress/runs').catch(() => []),
+    apiRequest('/family/storage/me').catch(() => null),
   ]);
   const latestRun = activeBackup[0] || null;
+  const hasPersonalQuota = Boolean(myUsage && myUsage.quotaBytes !== null);
+  const statUsedBytes = (currentUser.role !== 'ADMIN' || hasPersonalQuota) && myUsage ? myUsage.usedBytes : storage.usedBytes;
+  const statCapBytes = hasPersonalQuota ? myUsage.quotaBytes : storage.totalBytes;
+  const statFreeBytes = hasPersonalQuota ? myUsage.remainingBytes : storage.availableBytes;
+  const statStorageLabel = hasPersonalQuota ? 'My Storage Quota' : currentUser.role === 'ADMIN' ? 'Total NAS Storage' : 'My Storage Used';
   allFilesCache = files;
 
   const nonFolders = files.filter((f) => !f.isFolder);
   const photos = nonFolders.filter((f) => f.type === 'image');
   const videos = nonFolders.filter((f) => f.type === 'video');
   const docs = nonFolders.filter((f) => f.type === 'document');
-  const usedPct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
+  const usedPct = statCapBytes ? Math.min(100, Math.round((statUsedBytes / statCapBytes) * 100)) : 0;
 
   root.innerHTML = `
     <div class="view-header">
@@ -1060,9 +1085,9 @@ async function renderDashboard() {
 
     <div class="stats-grid">
       <button type="button" class="stat-card" data-nav-go="#storage">
-        <div class="stat-top"><span class="stat-icon blue">▰</span><div><small>Total Storage</small><strong>${formatBytes(storage.usedBytes)}</strong></div></div>
+        <div class="stat-top"><span class="stat-icon blue">▰</span><div><small>${esc(statStorageLabel)}</small><strong>${formatBytes(statUsedBytes)}</strong></div></div>
         <div class="progress-track"><div class="progress-fill ${usedPct > 90 ? 'danger' : usedPct > 75 ? 'warn' : ''}" style="width:${usedPct}%"></div></div>
-        <span class="stat-sub">${usedPct}% used · ${formatBytes(storage.availableBytes)} free of ${formatBytes(storage.totalBytes)}</span>
+        <span class="stat-sub">${hasPersonalQuota ? `${usedPct}% of ${formatBytes(statCapBytes)} · ${formatBytes(statFreeBytes)} left` : currentUser.role === 'ADMIN' ? `${usedPct}% used · ${formatBytes(statFreeBytes)} free of ${formatBytes(statCapBytes)}` : `Unlimited personal quota · ${formatBytes(storage.availableBytes)} free on drive`}</span>
       </button>
       <button type="button" class="stat-card" data-nav-go="#photos">
         <div class="stat-top"><span class="stat-icon green">▧</span><div><small>Photos</small><strong>${photos.length.toLocaleString()}</strong></div></div>
@@ -1665,6 +1690,16 @@ async function renderVideos() {
 }
 
 /* ---------------- VIEW 5: USERS & DELEGATED TEMPORARY GUESTS ---------------- */
+function formatCountdown(expiresAt) {
+  if (!expiresAt) return '';
+  const diffMs = new Date(expiresAt).getTime() - Date.now();
+  if (diffMs <= 0) return 'Expired';
+  const hrs = Math.floor(diffMs / 3600_000);
+  if (hrs < 24) return `${hrs}h left`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ${hrs % 24}h left`;
+}
+
 async function renderUsersPage() {
   showView('management');
   const root = $('#management-view');
@@ -1681,52 +1716,75 @@ async function renderUsersPage() {
       apiRequest('/family/storage/summary'),
       apiRequest('/users'),
     ]);
+    latestFamilyPool = summary;
     const fullById = new Map(allUsers.map((u) => [u.id, u]));
+    const allocPct = summary.totalBytes ? Math.min(100, Math.round((summary.allocatedBytes / summary.totalBytes) * 100)) : 0;
 
     root.innerHTML = `
       <div class="view-header">
         <div>
-          <h1 class="view-title">Family Users &amp; Temporary Guests</h1>
-          <p class="view-subtitle">Total storage capacity: ${formatBytes(summary.totalBytes)} · Each member has isolated private storage.</p>
+          <h1 class="view-title">Family Users, Quotas &amp; Temporary Guests</h1>
+          <p class="view-subtitle">One Family Admin governs accounts &amp; storage quotas. Only Admin can create permanent users or promote the next Admin.</p>
         </div>
         <div class="header-actions">
-          <button type="button" class="quiet-button" id="allocate-equal-btn">Auto-allocate equally</button>
-          <button type="button" class="primary-button" id="open-add-user-btn">+ Add User / Guest</button>
+          <button type="button" class="quiet-button" id="allocate-equal-btn">Auto-divide equally</button>
+          <button type="button" class="primary-button" id="open-add-user-btn">+ Add Family Member / Guest</button>
         </div>
       </div>
+
+      <section class="panel cleanup-panel" style="margin-top:0;margin-bottom:16px">
+        <div class="panel-head">
+          <div>
+            <h2>Family Storage Quota Pool</h2>
+            <p class="view-subtitle">Track how much storage is allocated across family members, how much is left to divide, and actual disk space used.</p>
+          </div>
+          <span class="pill ${summary.unallocatedBytes > 0 ? 'ok' : 'warn'}">${formatBytes(summary.unallocatedBytes)} Left Unallocated</span>
+        </div>
+        <div class="progress-track" style="height:10px;margin-bottom:10px"><div class="progress-fill ${allocPct > 90 ? 'warn' : ''}" style="width:${allocPct}%"></div></div>
+        <div class="cleanup-grid">
+          <div class="cleanup-tile"><div><small>Total Drive Capacity</small><strong>${formatBytes(summary.totalBytes)}</strong></div></div>
+          <div class="cleanup-tile"><div><small>Allocated Across ${summary.allocatedMemberCount} Member(s)</small><strong>${formatBytes(summary.allocatedBytes)} (${allocPct}%)</strong><small>${formatBytes(summary.unallocatedBytes)} left to divide</small></div></div>
+          <div class="cleanup-tile"><div><small>Actually Used by All Members</small><strong>${formatBytes(summary.totalUsedBytes)}</strong><small>Private per-user storage totals</small></div></div>
+        </div>
+      </section>
 
       <section class="management-card">
         <div class="user-list">
           ${summary.users.map(({ user: member, usage }) => {
             const full = fullById.get(member.id) || member;
-            const roleLabel = member.role === 'ADMIN' ? 'Admin' : member.role === 'TEMPORARY_USER' ? 'Temporary Guest' : 'Permanent Member';
+            const roleLabel = member.role === 'ADMIN' ? 'Family Admin' : member.role === 'TEMPORARY_USER' ? 'Temporary Guest' : 'Permanent Member';
             const isExpired = member.expiresAt && new Date(member.expiresAt).getTime() <= Date.now();
             const statusClass = !member.enabled ? 'danger' : isExpired ? 'warn' : 'ok';
             const statusText = !member.enabled ? 'Suspended' : isExpired ? 'Expired' : 'Active';
             const contact = [full.maskedEmail, full.maskedPhone].filter(Boolean).join(' · ');
             const creatorInfo = full.createdByUsername ? `Created by @${full.createdByUsername}` : '';
             const quotaPct = usage.quotaBytes ? Math.min(100, Math.round((usage.usedBytes / usage.quotaBytes) * 100)) : 0;
+            const sharedBadges = (full.sharedItems || []).length
+              ? `<small style="margin-top:4px">Shared in timeline: ${full.sharedItems.map((s) => `<span class="pill info" style="margin:2px 2px 0 0">${s.isFolder ? '📁' : '📄'} ${esc(s.displayPath || s.name)} (${esc(s.permission)})</span>`).join('')}</small>`
+              : '';
 
             return `
             <article class="user-item">
               <div class="user-item-meta">
-                <strong>${esc(member.displayName)} <span class="pill info" style="margin-left:4px">${esc(roleLabel)}</span></strong>
+                <strong>${esc(member.displayName)} <span class="pill ${member.role === 'ADMIN' ? 'ok' : 'info'}" style="margin-left:4px">${esc(roleLabel)}</span></strong>
                 <small>@${esc(member.username)}${contact ? ` · ${esc(contact)}` : ''}</small>
                 ${creatorInfo ? `<small>${esc(creatorInfo)}</small>` : ''}
-                ${member.expiresAt ? `<small>Expires: ${formatDateTime(member.expiresAt)}</small>` : ''}
+                ${member.role === 'TEMPORARY_USER' && member.expiresAt ? `<small>Timeline: <b>${esc(formatCountdown(member.expiresAt))}</b> (until ${formatDateTime(member.expiresAt)})</small>` : ''}
+                ${sharedBadges}
               </div>
               <div>
-                <div style="font-size:12px;font-weight:600">${usage.quotaBytes === null ? `${formatBytes(usage.usedBytes)} used (Unlimited)` : `${formatBytes(usage.usedBytes)} / ${formatBytes(usage.quotaBytes)}`}</div>
-                ${usage.quotaBytes !== null ? `<div class="progress-track" style="margin-top:5px"><div class="progress-fill ${quotaPct > 90 ? 'danger' : quotaPct > 75 ? 'warn' : ''}" style="width:${quotaPct}%"></div></div>` : ''}
-                ${member.role === 'FAMILY_USER' ? `<small style="color:var(--muted)">Delegated temp-users: ${full.permissions?.canCreateTempUsers ? 'Allowed' : 'Disabled'}</small>` : ''}
+                <div style="font-size:12px;font-weight:700">${usage.quotaBytes === null ? `${formatBytes(usage.usedBytes)} used (No quota limit)` : `${formatBytes(usage.usedBytes)} used / ${formatBytes(usage.quotaBytes)} quota`}</div>
+                ${usage.quotaBytes !== null ? `<div class="progress-track" style="margin-top:5px"><div class="progress-fill ${quotaPct > 90 ? 'danger' : quotaPct > 75 ? 'warn' : ''}" style="width:${quotaPct}%"></div></div><small style="color:var(--muted)">${formatBytes(usage.remainingBytes)} free (${quotaPct}% used)</small>` : ''}
+                ${member.role === 'FAMILY_USER' ? `<small style="display:block;color:var(--muted)">Can create temp guests: ${full.permissions?.canCreateTempUsers ? 'Yes' : 'No'}</small>` : ''}
               </div>
               <span class="pill ${statusClass}">${statusText}</span>
               <div class="user-item-actions">
                 <button type="button" class="quiet-button sm" data-quota="${esc(member.id)}">Quota</button>
                 ${member.role === 'FAMILY_USER' ? `<button type="button" class="quiet-button sm" data-perms="${esc(member.id)}">Permissions</button>` : ''}
+                ${member.role === 'FAMILY_USER' && member.enabled ? `<button type="button" class="quiet-button sm" data-make-admin="${esc(member.id)}">Make Admin</button>` : ''}
                 ${member.role === 'TEMPORARY_USER' ? `<button type="button" class="quiet-button sm" data-extend="${esc(member.id)}">Extend</button>` : ''}
                 <button type="button" class="quiet-button sm" data-reset="${esc(member.id)}">Reset Password</button>
-                <button type="button" class="${member.enabled ? 'danger-button' : 'secondary-button'} sm" data-toggle="${esc(member.id)}" data-enabled="${member.enabled}">${member.enabled ? 'Suspend' : 'Enable'}</button>
+                ${member.id !== currentUser.id ? `<button type="button" class="${member.enabled ? 'danger-button' : 'secondary-button'} sm" data-toggle="${esc(member.id)}" data-enabled="${member.enabled}">${member.enabled ? 'Suspend' : 'Enable'}</button>` : ''}
               </div>
             </article>`;
           }).join('')}
@@ -1745,13 +1803,52 @@ async function renderUsersPage() {
       }
     });
 
+    $$('[data-make-admin]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = fullById.get(btn.dataset.makeAdmin);
+        openActionModal(
+          `Promote ${target?.displayName || 'Member'} to Family Admin?`,
+          `<form id="mkadmin-form">
+            <p class="form-copy">Only the current Family Admin can decide who becomes the next Admin.</p>
+            <label class="checkbox-inline"><input type="checkbox" name="transferOwnership" checked /> Transfer single-Admin ownership (step down my account to Permanent Family Member)</label>
+            <p class="form-error" id="mka-err"></p>
+            <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-mka">Cancel</button><button type="submit" class="primary-button">Confirm Admin Promotion</button></div>
+          </form>`,
+          (body, close) => {
+            $('#cancel-mka', body).addEventListener('click', close);
+            $('#mkadmin-form', body).addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const transferOwnership = new FormData(e.currentTarget).get('transferOwnership') === 'on';
+              try {
+                await apiRequest(`/users/${btn.dataset.makeAdmin}/make-admin`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ transferOwnership }),
+                });
+                close();
+                toast(transferOwnership ? 'Admin ownership transferred! Please sign in again.' : `${target.displayName} is now an Administrator`, 'ok');
+                if (transferOwnership) signOut(false);
+                else renderUsersPage();
+              } catch (err) { $('#mka-err', body).textContent = err.message; }
+            });
+          },
+        );
+      });
+    });
+
     $$('[data-quota]', root).forEach((btn) => {
       btn.addEventListener('click', () => {
         const entry = summary.users.find((u) => u.user.id === btn.dataset.quota);
         const currentGb = entry?.usage?.quotaBytes != null ? Math.floor(entry.usage.quotaBytes / 1e9) : '';
+        const availWithCurrent = summary.unallocatedBytes + (entry?.usage?.quotaBytes ?? 0);
         openActionModal(
           `Set Storage Quota — ${entry?.user.displayName || ''}`,
-          `<form id="quota-form"><label>Quota limit (GB)<input type="number" name="gb" min="0" step="1" value="${currentGb}" required /></label><p class="form-error" id="q-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-q">Cancel</button><button type="submit" class="primary-button">Save Quota</button></div></form>`,
+          `<form id="quota-form">
+            <p class="form-copy">Used right now: <b>${formatBytes(entry?.usage?.usedBytes || 0)}</b> · Maximum assignable from pool: <b>${formatBytes(availWithCurrent)}</b></p>
+            <label>Quota limit (GB)<input type="number" name="gb" min="0" step="1" value="${currentGb}" required /></label>
+            <p class="form-error" id="q-err"></p>
+            <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-q">Cancel</button><button type="submit" class="primary-button">Save Quota</button></div>
+          </form>`,
           (body, close) => {
             $('#cancel-q', body).addEventListener('click', close);
             $('#quota-form', body).addEventListener('submit', async (e) => {
@@ -1857,24 +1954,44 @@ async function renderUsersPage() {
     return;
   }
 
-  // Delegated Permanent Family User view (manages own temporary guests only!)
-  const managed = await apiRequest('/users/managed');
+  // Delegated Permanent Family User view (can ONLY create & manage their own Temporary Guests!)
+  const [managed, myUsage] = await Promise.all([
+    apiRequest('/users/managed'),
+    apiRequest('/family/storage/me').catch(() => null),
+  ]);
   root.innerHTML = `
     <div class="view-header">
       <div>
         <h1 class="view-title">My Temporary Guest Users</h1>
-        <p class="view-subtitle">Create time-limited guest accounts and share specific folders with them.</p>
+        <p class="view-subtitle">Create time-limited guest accounts (24 hrs – 7 days) and choose exactly which of your folders/files to share within that timeline.</p>
       </div>
       <button type="button" class="primary-button" id="open-add-temp-btn">+ Create Temporary Guest</button>
     </div>
+
+    ${myUsage ? `
+    <section class="panel" style="margin-top:0;margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong>My Personal Storage Usage</strong>
+        <span class="pill info">${myUsage.quotaBytes !== null ? `${formatBytes(myUsage.usedBytes)} / ${formatBytes(myUsage.quotaBytes)} (${myUsage.usedPercent}%)` : `${formatBytes(myUsage.usedBytes)} used (Unlimited)`}</span>
+      </div>
+      ${myUsage.quotaBytes !== null ? `<div class="progress-track"><div class="progress-fill" style="width:${myUsage.usedPercent}%"></div></div><small style="color:var(--muted)">${formatBytes(myUsage.remainingBytes)} remaining in your allocated quota</small>` : ''}
+    </section>` : ''}
+
     <section class="management-card">
       <div class="user-list">
         ${managed.length ? managed.map((guest) => {
           const expired = guest.expiresAt && new Date(guest.expiresAt).getTime() <= Date.now();
           const stClass = !guest.enabled ? 'danger' : expired ? 'warn' : 'ok';
           const stLabel = !guest.enabled ? 'Revoked' : expired ? 'Expired' : 'Active';
+          const sharedBadges = (guest.sharedItems || []).length
+            ? `<small style="margin-top:4px">Shared within timeline: ${guest.sharedItems.map((s) => `<span class="pill info" style="margin:2px 2px 0 0">${s.isFolder ? '📁' : '📄'} ${esc(s.displayPath || s.name)} (${esc(s.permission)})</span>`).join('')}</small>`
+            : '<small>No folders selected yet — share any of your folders from Files.</small>';
           return `<article class="user-item">
-            <div class="user-item-meta"><strong>${esc(guest.displayName)}</strong><small>@${esc(guest.username)} · Expires ${formatDateTime(guest.expiresAt)}</small></div>
+            <div class="user-item-meta">
+              <strong>${esc(guest.displayName)}</strong>
+              <small>@${esc(guest.username)} · <b>${esc(formatCountdown(guest.expiresAt))}</b> (Expires ${formatDateTime(guest.expiresAt)})</small>
+              ${sharedBadges}
+            </div>
             <div><small>Created by you</small></div>
             <span class="pill ${stClass}">${stLabel}</span>
             <div class="user-item-actions">
@@ -1901,40 +2018,154 @@ async function renderUsersPage() {
   });
 }
 
-function openCreateUserDialog(tempOnly) {
+const selectedTempFolders = new Map();
+let ownFoldersForPicker = [];
+
+function renderSelectedTempFolderChips() {
+  const wrap = $('#temp-selected-folders');
+  if (!wrap) return;
+  if (!selectedTempFolders.size) {
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.innerHTML = [...selectedTempFolders.entries()].map(([id, label]) => `
+    <span class="folder-chip">
+      <span>📁 ${esc(label)}</span>
+      <button type="button" data-remove-temp-folder="${esc(id)}" aria-label="Remove ${esc(label)}">×</button>
+    </span>`).join('');
+  $$('[data-remove-temp-folder]', wrap).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedTempFolders.delete(btn.dataset.removeTempFolder);
+      renderSelectedTempFolderChips();
+    });
+  });
+}
+
+async function openCreateUserDialog(tempOnly) {
   const modal = $('#user-modal');
   const form = $('#user-form');
   form.reset();
+  selectedTempFolders.clear();
+  ownFoldersForPicker = [];
+  renderSelectedTempFolderChips();
   $('#user-error').textContent = '';
-  $('#user-modal-title').textContent = tempOnly ? 'Create Temporary Guest User' : 'Add Family or Guest User';
+  $('#user-modal-title').textContent = tempOnly ? 'Create Temporary Guest User' : 'Add Family Member or Temporary Guest';
   $('#user-role-wrap').hidden = tempOnly;
   $('#user-role-select').value = tempOnly ? 'TEMPORARY_USER' : 'FAMILY_USER';
-  updateUserModalFields();
+  $('#temp-duration-select').value = '24';
   modal.dataset.tempOnly = tempOnly ? 'true' : 'false';
+
+  // Populate live quota pool calculator for Admin
+  const showQuota = currentUser?.role === 'ADMIN' && !tempOnly;
+  $('#user-quota-wrap').hidden = !showQuota;
+  if (showQuota) {
+    if (!latestFamilyPool) latestFamilyPool = await apiRequest('/family/storage/summary').catch(() => null);
+    updateQuotaPoolPreview();
+  }
+
+  // Populate dropdown strictly with the logged-in user's own private folders
+  const selectEl = $('#temp-folder-select');
+  const addBtn = $('#temp-add-folder-btn');
+  const hintEl = $('#temp-folder-hint');
+  selectEl.innerHTML = '<option value="">Loading your private folders...</option>';
+  selectEl.disabled = true;
+  addBtn.disabled = true;
+
+  apiRequest('/folders/mine').then((folders) => {
+    ownFoldersForPicker = Array.isArray(folders) ? folders : [];
+    if (!ownFoldersForPicker.length) {
+      selectEl.innerHTML = '<option value="">No folders yet — create a folder in Files first</option>';
+      selectEl.disabled = true;
+      addBtn.disabled = true;
+      hintEl.textContent = 'You do not have any private folders yet. Create folders under Files to select them here.';
+      return;
+    }
+    selectEl.disabled = false;
+    addBtn.disabled = false;
+    selectEl.innerHTML = `<option value="">-- Choose one of your folders --</option>${ownFoldersForPicker.map((f) => `<option value="${esc(f.id)}">📁 ${esc(f.displayPath || f.name)}</option>`).join('')}`;
+    hintEl.textContent = `Showing only your ${ownFoldersForPicker.length} private folder${ownFoldersForPicker.length === 1 ? '' : 's'}. Pick a folder above (or click "+ Add Folder" to share multiple).`;
+  }).catch(() => {
+    selectEl.innerHTML = '<option value="">Could not load your folders</option>';
+    selectEl.disabled = true;
+    addBtn.disabled = true;
+  });
+
+  updateUserModalFields();
   modal.showModal();
 }
 
+function updateQuotaPoolPreview() {
+  if (!latestFamilyPool) return;
+  const totalBytes = latestFamilyPool.totalBytes || 0;
+  const allocatedBytes = latestFamilyPool.allocatedBytes || 0;
+  const unallocBytes = latestFamilyPool.unallocatedBytes || 0;
+  const inputVal = $('#user-quota-gb').value.trim();
+  const requestedBytes = inputVal !== '' ? Math.max(0, Number(inputVal)) * 1e9 : 0;
+  const remainingAfter = unallocBytes - requestedBytes;
+
+  $('#quota-pool-left-badge').textContent = `${formatBytes(unallocBytes)} left`;
+  $('#quota-pool-summary').textContent = `Total Drive: ${formatBytes(totalBytes)} · Already Allocated: ${formatBytes(allocatedBytes)} · Left Unallocated: ${formatBytes(unallocBytes)}`;
+  const preview = $('#quota-after-preview');
+  if (inputVal === '') {
+    preview.textContent = 'No quota limit assigned (member can use available drive space).';
+    preview.style.color = 'var(--muted)';
+  } else if (remainingAfter < 0) {
+    preview.textContent = `Exceeds available pool by ${formatBytes(Math.abs(remainingAfter))}! Reduce quota GB.`;
+    preview.style.color = 'var(--red)';
+  } else {
+    preview.textContent = `After adding this member (${inputVal} GB): ${formatBytes(remainingAfter)} will remain unallocated.`;
+    preview.style.color = 'var(--green)';
+  }
+}
+
 function updateUserModalFields() {
-  const role = $('#user-role-select').value;
-  $('#user-expiry-wrap').hidden = role !== 'TEMPORARY_USER';
-  $('#user-expiry-input').required = role === 'TEMPORARY_USER';
-  $('#user-perms-wrap').hidden = role !== 'FAMILY_USER';
+  const tempOnly = $('#user-modal').dataset.tempOnly === 'true';
+  const role = tempOnly ? 'TEMPORARY_USER' : $('#user-role-select').value;
+  const isTemp = role === 'TEMPORARY_USER';
+  // Permanent users NEVER display timing/expiry; ONLY Temporary Users show duration + shared timeline picker
+  $('#user-expiry-wrap').hidden = !isTemp;
+  $('#user-perms-wrap').hidden = role !== 'FAMILY_USER' || tempOnly;
+  $('#user-quota-wrap').hidden = currentUser?.role !== 'ADMIN' || tempOnly;
+  const isCustom = $('#temp-duration-select').value === 'custom';
+  $('#temp-custom-expiry-wrap').hidden = !isTemp || !isCustom;
+  $('#user-expiry-input').required = isTemp && isCustom;
 }
 
 function openExtendTempModal(userId) {
   const defaultNextWeek = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 16);
   openActionModal(
     'Extend Temporary Access',
-    `<form id="ext-form"><label>New expiry date &amp; time<input type="datetime-local" name="expiresAt" value="${defaultNextWeek}" required /></label><p class="form-error" id="ext-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ext">Cancel</button><button type="submit" class="primary-button">Extend</button></div></form>`,
+    `<form id="ext-form">
+      <label>Quick extend duration
+        <select name="durationPreset" id="ext-preset">
+          <option value="24">+ 24 Hours (1 Day)</option>
+          <option value="48">+ 48 Hours (2 Days)</option>
+          <option value="72">+ 3 Days (72 Hours)</option>
+          <option value="168">+ 7 Days (1 Week)</option>
+          <option value="custom">Pick custom date &amp; time...</option>
+        </select>
+      </label>
+      <label id="ext-custom-wrap" hidden>Custom expiry date &amp; time<input type="datetime-local" name="expiresAt" value="${defaultNextWeek}" /></label>
+      <p class="form-error" id="ext-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ext">Cancel</button><button type="submit" class="primary-button">Extend Access</button></div>
+    </form>`,
     (body, close) => {
       $('#cancel-ext', body).addEventListener('click', close);
+      $('#ext-preset', body).addEventListener('change', (e) => {
+        $('#ext-custom-wrap', body).hidden = e.target.value !== 'custom';
+      });
       $('#ext-form', body).addEventListener('submit', async (e) => {
         e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const preset = String(fd.get('durationPreset'));
+        const payload = preset === 'custom'
+          ? { expiresAt: new Date(String(fd.get('expiresAt'))).toISOString() }
+          : { durationHours: Number(preset) };
         try {
           await apiRequest(`/users/${userId}/extend`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ expiresAt: new Date(new FormData(e.currentTarget).get('expiresAt')).toISOString() }),
+            body: JSON.stringify(payload),
           });
           close();
           toast('Temporary access extended', 'ok');
@@ -2088,13 +2319,15 @@ async function renderManagement(kind) {
   }
 
   if (kind === 'storage') {
-    const [storage, health, devices, recovery, backups, portability] = await Promise.all([
+    const [storage, health, devices, recovery, backups, portability, driveLock, vault] = await Promise.all([
       apiRequest('/storage'),
       apiRequest('/storage/health').catch(() => null),
       apiRequest('/storage/devices').catch(() => []),
       currentUser.role === 'ADMIN' ? apiRequest('/recovery/status').catch(() => null) : Promise.resolve(null),
       currentUser.role === 'ADMIN' ? apiRequest('/backups/jobs').catch(() => []) : Promise.resolve([]),
       apiRequest('/storage/portability').catch(() => null),
+      apiRequest('/drive-lock/status').catch(() => null),
+      apiRequest('/vault/status').catch(() => null),
     ]);
     const pct = storage.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
 
@@ -2127,6 +2360,54 @@ async function renderManagement(kind) {
           </div>
         </section>
       </div>
+
+      ${driveLock ? `
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>🔒 Storage Drive Password Lock (${esc(driveLock.driveLabel)})</h2>
+            <p class="view-subtitle">Only the <strong>Family Admin</strong> unlocks your Seagate HDD / SSD once (or enables auto-unlock on boot) — all other family members access MyNAS automatically without ever re-entering the drive password.</p>
+          </div>
+          <span class="pill ${!driveLock.enabled ? 'muted' : driveLock.locked ? 'warn' : 'ok'}">${!driveLock.enabled ? 'Not Enabled' : driveLock.locked ? '🔒 Locked' : '🔓 Unlocked for Family'}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+          <div style="font-size:12px;color:var(--muted)">
+            Saved in Encrypted Vault: <b>${driveLock.hasSavedPassword ? 'Yes (AES-256-GCM)' : 'No'}</b> · Auto-unlock on Pi boot: <b>${driveLock.autoUnlockOnBoot ? 'On' : 'Off'}</b>
+            ${driveLock.unlockedAt ? ` · Unlocked by ${esc(driveLock.unlockedBy || 'admin')} (${formatDateTime(driveLock.unlockedAt)})` : ''}
+          </div>
+          <div class="header-actions">
+            ${currentUser.role === 'ADMIN' && driveLock.enabled && driveLock.locked ? '<button type="button" class="primary-button sm" id="dl-open-unlock-btn">🔓 Unlock Drive</button>' : ''}
+            ${currentUser.role === 'ADMIN' && !driveLock.enabled ? '<button type="button" class="primary-button sm" id="dl-configure-btn">Set Drive Password</button>' : ''}
+            ${currentUser.role === 'ADMIN' && driveLock.enabled && !driveLock.locked ? '<button type="button" class="quiet-button sm" id="dl-lock-now-btn">🔒 Lock Drive Now</button>' : ''}
+            ${currentUser.role === 'ADMIN' && driveLock.enabled ? '<button type="button" class="secondary-button sm" id="dl-reset-pw-btn">Reset / Change Password</button>' : ''}
+            ${currentUser.role === 'ADMIN' && driveLock.hasSavedPassword ? '<button type="button" class="quiet-button sm" id="dl-forget-btn">Forget Saved Password</button>' : ''}
+            ${currentUser.role === 'ADMIN' && driveLock.enabled ? '<button type="button" class="danger-button sm" id="dl-disable-btn">Disable Lock</button>' : ''}
+          </div>
+        </div>
+      </section>` : ''}
+
+      ${vault ? `
+      <section class="panel cleanup-panel">
+        <div class="panel-head">
+          <div>
+            <h2>🔐 My Personal Offline Folder Lock (<code>files/${esc(vault.ownerFolder)}/</code>)</h2>
+            <p class="view-subtitle">Protects <strong>your personal folder on the Seagate HDD</strong> with <strong>your own password (AES-256-GCM)</strong>. Even if another family member plugs the HDD directly into a laptop, they cannot open your <code>.mynasvault</code> files without your password — open <code>OPEN_MY_FILES_OFFLINE.html</code> on the drive to unlock your folder offline.</p>
+          </div>
+          <span class="pill ${vault.enabled ? 'ok' : 'muted'}">${vault.enabled ? '🔐 AES-256-GCM Active' : 'Not Enabled'}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+          <div style="font-size:12px;color:var(--muted)">
+            Encrypted files: <b>${vault.encryptedFileCount}</b> · Unencrypted files: <b>${vault.unencryptedFileCount}</b> · Key file: <code>${esc(vault.vaultKeyRelativePath)}</code> (${vault.vaultKeyPresentOnDrive ? 'Present ✓' : 'Not created yet'})
+          </div>
+          <div class="header-actions">
+            ${!vault.initialized ? '<button type="button" class="primary-button sm" id="vault-enable-btn">🔒 Enable Personal Folder Password Lock</button>' : ''}
+            ${vault.initialized && !vault.enabled ? '<button type="button" class="primary-button sm" id="vault-resume-btn">Resume Encrypting New Uploads</button>' : ''}
+            ${vault.enabled ? '<button type="button" class="quiet-button sm" id="vault-pause-btn">Pause for New Uploads</button>' : ''}
+            ${vault.initialized && vault.unencryptedFileCount > 0 ? `<button type="button" class="secondary-button sm" id="vault-enc-existing-btn">⚡ Encrypt Existing (${vault.unencryptedFileCount})</button>` : ''}
+            ${vault.initialized ? '<button type="button" class="quiet-button sm" id="vault-chpw-btn">🔑 Change Offline Folder Password</button>' : ''}
+          </div>
+        </div>
+      </section>` : ''}
 
       ${portability ? `
       <section class="panel cleanup-panel">
@@ -2212,6 +2493,131 @@ async function renderManagement(kind) {
         toast('Synced metadata to both External HDD and Pi local mirror', 'ok');
         renderManagement('storage');
       } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#dl-open-unlock-btn', root)?.addEventListener('click', () => promptDriveUnlock(driveLock));
+    $('#dl-configure-btn', root)?.addEventListener('click', () => openConfigureDriveLockModal(driveLock));
+    $('#dl-reset-pw-btn', root)?.addEventListener('click', () => openResetDrivePasswordModal());
+    $('#dl-lock-now-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/drive-lock/lock', { method: 'POST' });
+        toast('Storage drive locked — password required to view files', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#dl-forget-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/drive-lock/saved-password', { method: 'DELETE' });
+        toast('Saved drive password removed from vault', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#dl-disable-btn', root)?.addEventListener('click', () => {
+      openActionModal(
+        'Disable Storage Drive Password?',
+        `<form id="dl-dis-form"><p class="form-copy">Enter either the current drive password or your Admin account password to remove the drive lock.</p><label>Current drive password (optional)<input type="password" name="currentDrivePassword" /></label><label>OR Administrator account password<input type="password" name="adminAccountPassword" /></label><p class="form-error" id="dl-dis-err"></p><div class="modal-actions"><button type="button" class="quiet-button" id="cancel-dldis">Cancel</button><button type="submit" class="danger-button">Disable Drive Lock</button></div></form>`,
+        (body, close) => {
+          $('#cancel-dldis', body).addEventListener('click', close);
+          $('#dl-dis-form', body).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              await apiRequest('/drive-lock/disable', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...(fd.get('currentDrivePassword') ? { currentDrivePassword: String(fd.get('currentDrivePassword')) } : {}),
+                  ...(fd.get('adminAccountPassword') ? { adminAccountPassword: String(fd.get('adminAccountPassword')) } : {}),
+                }),
+              });
+              close();
+              toast('Drive lock disabled', 'ok');
+              renderManagement('storage');
+            } catch (err) { $('#dl-dis-err', body).textContent = err.message; }
+          });
+        },
+      );
+    });
+    $('#vault-enable-btn', root)?.addEventListener('click', () => {
+      openActionModal(
+        'Enable Personal Offline Folder Lock (AES-256-GCM)',
+        `<form id="vault-en-form">
+          <p class="form-copy">Enter your personal MyNAS password (or choose a dedicated folder password). Your files in <code>files/${esc(currentUser.username)}/</code> will be encrypted so nobody else can open them if the Seagate HDD is plugged into a laptop.</p>
+          <label>Personal folder password (min 6 chars)<input type="password" name="password" minlength="6" required /></label>
+          <label class="checkbox-inline"><input type="checkbox" name="encryptExisting" checked /> Encrypt all my existing files on the HDD right now</label>
+          <p class="form-error" id="vault-en-err"></p>
+          <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-ven">Cancel</button><button type="submit" class="primary-button">Enable Folder Lock</button></div>
+        </form>`,
+        (body, close) => {
+          $('#cancel-ven', body).addEventListener('click', close);
+          $('#vault-en-form', body).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              const out = await apiRequest('/vault/enable', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password: String(fd.get('password')), encryptExisting: fd.get('encryptExisting') === 'on' }),
+              });
+              close();
+              toast(`Personal folder lock enabled! Encrypted ${out.migratedCount} existing file(s).`, 'ok');
+              renderManagement('storage');
+            } catch (err) { $('#vault-en-err', body).textContent = err.message; }
+          });
+        },
+      );
+    });
+    $('#vault-resume-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/vault/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+        toast('New uploads will be encrypted with your personal folder password', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#vault-pause-btn', root)?.addEventListener('click', async () => {
+      try {
+        await apiRequest('/vault/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
+        toast('Paused encrypting new uploads (existing encrypted files remain protected)', 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#vault-enc-existing-btn', root)?.addEventListener('click', async () => {
+      try {
+        const out = await apiRequest('/vault/encrypt-existing', { method: 'POST' });
+        toast(`Encrypted ${out.encryptedCount} existing file(s) with AES-256-GCM`, 'ok');
+        renderManagement('storage');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    $('#vault-chpw-btn', root)?.addEventListener('click', () => {
+      openActionModal(
+        'Change Personal Offline Folder Password',
+        `<form id="vault-chpw-form">
+          <p class="form-copy">Instantly updates <code>files/${esc(currentUser.username)}/MYNAS_VAULT_KEY.json</code> without re-encrypting your files. Changing your MyNAS account password also syncs this automatically.</p>
+          <label>Current folder password (optional while signed in)<input type="password" name="currentVaultPassword" /></label>
+          <label>New personal folder password (min 6 chars)<input type="password" name="newVaultPassword" minlength="6" required /></label>
+          <p class="form-error" id="vault-chpw-err"></p>
+          <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-vcp">Cancel</button><button type="submit" class="primary-button">Update Folder Password</button></div>
+        </form>`,
+        (body, close) => {
+          $('#cancel-vcp', body).addEventListener('click', close);
+          $('#vault-chpw-form', body).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              await apiRequest('/vault/change-password', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...(fd.get('currentVaultPassword') ? { currentVaultPassword: String(fd.get('currentVaultPassword')) } : {}),
+                  newVaultPassword: String(fd.get('newVaultPassword')),
+                }),
+              });
+              close();
+              toast('Personal offline folder password updated!', 'ok');
+              renderManagement('storage');
+            } catch (err) { $('#vault-chpw-err', body).textContent = err.message; }
+          });
+        },
+      );
     });
     $('#verify-disk-sha-btn', root)?.addEventListener('click', async () => {
       try {
@@ -2508,8 +2914,112 @@ function hydrateSession(userObj) {
     $('#password-setup-error').textContent = '';
     $('#password-setup-modal').showModal();
   } else {
-    render();
+    checkDriveLockAfterLogin();
   }
+}
+
+async function checkDriveLockAfterLogin() {
+  try {
+    const st = await apiRequest('/drive-lock/status');
+    if (st?.enabled && st.locked) {
+      promptDriveUnlock(st);
+      return;
+    }
+  } catch {
+    // Proceed cleanly
+  }
+  render();
+}
+
+function promptDriveUnlock(statusInfo = {}) {
+  const modal = $('#drive-unlock-modal');
+  const isAdmin = currentUser?.role === 'ADMIN';
+  $('#drive-unlock-title').textContent = `🔒 ${statusInfo.driveLabel || 'Storage Drive'} Locked`;
+  $('#drive-unlock-copy').textContent = isAdmin
+    ? `Enter the password for ${statusInfo.driveLabel || 'your Seagate HDD / SSD'} once. After you unlock it, all family members can access their files without re-entering the drive password.`
+    : `${statusInfo.driveLabel || 'The family storage drive'} is currently locked by the Family Admin.`;
+  $('#drive-unlock-error').textContent = '';
+  $('#drive-unlock-password').value = '';
+  $('#drive-unlock-admin-fields').hidden = !isAdmin;
+  $('#drive-unlock-member-wait').hidden = isAdmin;
+  $('#drive-unlock-saved-btn').hidden = !isAdmin || !statusInfo.hasSavedPassword;
+  $('#open-drive-reset-from-unlock').hidden = !isAdmin;
+  if (!modal.open) modal.showModal();
+}
+
+function openConfigureDriveLockModal(current) {
+  openActionModal(
+    'Set Storage Drive Password (Seagate HDD / SSD)',
+    `<form id="dl-cfg-form">
+      <p class="form-copy">Only the <strong>Family Admin</strong> enters/unlocks this password once — other family members are never asked to re-enter the drive password.</p>
+      <label>Drive label<input name="driveLabel" value="${esc(current?.driveLabel || 'Seagate External HDD')}" required /></label>
+      <label>Drive password (min 6 chars — you can use the same password you use today)<input type="password" name="password" minlength="6" required /></label>
+      <label class="checkbox-inline"><input type="checkbox" name="savePassword" checked /> Save password encrypted inside MyNAS (AES-256-GCM)</label>
+      <label class="checkbox-inline"><input type="checkbox" name="autoUnlockOnBoot" checked /> Auto-unlock automatically when Raspberry Pi boots (recommended for family access)</label>
+      <p class="form-error" id="dl-cfg-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-dlcfg">Cancel</button><button type="submit" class="primary-button">Enable Drive Password</button></div>
+    </form>`,
+    (body, close) => {
+      $('#cancel-dlcfg', body).addEventListener('click', close);
+      $('#dl-cfg-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        try {
+          await apiRequest('/drive-lock/configure', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              driveLabel: String(fd.get('driveLabel') || '').trim(),
+              password: String(fd.get('password')),
+              savePassword: fd.get('savePassword') === 'on',
+              autoUnlockOnBoot: fd.get('autoUnlockOnBoot') === 'on',
+            }),
+          });
+          close();
+          toast('Drive password protection enabled!', 'ok');
+          renderManagement('storage');
+        } catch (err) { $('#dl-cfg-err', body).textContent = err.message; }
+      });
+    },
+  );
+}
+
+function openResetDrivePasswordModal() {
+  openActionModal(
+    'Reset / Change Storage Drive Password',
+    `<form id="dl-rst-form">
+      <p class="form-copy">Verify either your <b>current drive password</b> OR your <b>Administrator account password</b> (if you forgot the drive password) to set a new drive password.</p>
+      <label>Current drive password (if known)<input type="password" name="currentDrivePassword" /></label>
+      <label>OR Administrator account password (recovery)<input type="password" name="adminAccountPassword" /></label>
+      <label>New drive password (min 6 chars)<input type="password" name="newPassword" minlength="6" required /></label>
+      <label class="checkbox-inline"><input type="checkbox" name="savePassword" checked /> Save new password in AES-256-GCM vault</label>
+      <p class="form-error" id="dl-rst-err"></p>
+      <div class="modal-actions"><button type="button" class="quiet-button" id="cancel-dlrst">Cancel</button><button type="submit" class="primary-button">Reset Drive Password</button></div>
+    </form>`,
+    (body, close) => {
+      $('#cancel-dlrst', body).addEventListener('click', close);
+      $('#dl-rst-form', body).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        try {
+          await apiRequest('/drive-lock/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...(fd.get('currentDrivePassword') ? { currentDrivePassword: String(fd.get('currentDrivePassword')) } : {}),
+              ...(fd.get('adminAccountPassword') ? { adminAccountPassword: String(fd.get('adminAccountPassword')) } : {}),
+              newPassword: String(fd.get('newPassword')),
+              savePassword: fd.get('savePassword') === 'on',
+            }),
+          });
+          close();
+          if ($('#drive-unlock-modal').open) $('#drive-unlock-modal').close();
+          toast('Drive password reset & unlocked!', 'ok');
+          render();
+        } catch (err) { $('#dl-rst-err', body).textContent = err.message; }
+      });
+    },
+  );
 }
 
 function openProfileModal() {
@@ -2713,6 +3223,33 @@ document.addEventListener('keydown', (e) => {
 $$('[data-close-dialog]').forEach((btn) => btn.addEventListener('click', () => $(`#${btn.dataset.closeDialog}`).close()));
 
 $('#user-role-select').addEventListener('change', updateUserModalFields);
+$('#temp-duration-select').addEventListener('change', updateUserModalFields);
+$('#temp-add-folder-btn').addEventListener('click', () => {
+  const selectEl = $('#temp-folder-select');
+  const folderId = selectEl.value;
+  if (!folderId) {
+    toast('Select one of your folders from the dropdown first', 'error');
+    selectEl.focus();
+    return;
+  }
+  const match = ownFoldersForPicker.find((f) => f.id === folderId);
+  selectedTempFolders.set(folderId, match?.displayPath || match?.name || folderId);
+  selectEl.value = '';
+  renderSelectedTempFolderChips();
+});
+$('#user-quota-gb').addEventListener('input', updateQuotaPoolPreview);
+$$('#quota-presets [data-qgb]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const val = btn.dataset.qgb;
+    if (val === 'all' && latestFamilyPool) {
+      $('#user-quota-gb').value = String(Math.floor((latestFamilyPool.unallocatedBytes || 0) / 1e9));
+    } else {
+      $('#user-quota-gb').value = val;
+    }
+    updateQuotaPoolPreview();
+  });
+});
+
 $('#user-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('#user-error').textContent = '';
@@ -2723,12 +3260,35 @@ $('#user-form').addEventListener('submit', async (e) => {
     username: String(fd.get('username')).trim(),
     displayName: String(fd.get('displayName')).trim(),
     password: String(fd.get('password')),
+    folderEncryptionEnabled: fd.get('folderEncryptionEnabled') === 'on',
     ...(fd.get('email') ? { email: String(fd.get('email')).trim() } : {}),
     ...(fd.get('phone') ? { phone: String(fd.get('phone')).trim() } : {}),
-    ...(role === 'TEMPORARY_USER' && fd.get('expiresAt') ? { expiresAt: new Date(fd.get('expiresAt')).toISOString() } : {}),
   };
+
+  if (role === 'TEMPORARY_USER') {
+    const preset = String(fd.get('durationPreset') || '24');
+    if (preset === 'custom') {
+      if (!fd.get('expiresAt')) { $('#user-error').textContent = 'Select a custom expiry date & time.'; return; }
+      payload.expiresAt = new Date(String(fd.get('expiresAt'))).toISOString();
+    } else {
+      payload.durationHours = Number(preset);
+    }
+    const folderIdSet = new Set(selectedTempFolders.keys());
+    const directFolderId = String($('#temp-folder-select').value || '').trim();
+    if (directFolderId) folderIdSet.add(directFolderId);
+    if (folderIdSet.size) payload.sharedFolderIds = [...folderIdSet];
+    payload.sharePermission = String(fd.get('sharePermission') || 'DOWNLOAD');
+    payload.allowUpload = fd.get('allowUpload') === 'on';
+  }
+
   if (!tempOnly) {
     payload.role = role;
+    const quotaGbRaw = String(fd.get('quotaGb') || '').trim();
+    if (quotaGbRaw !== '') {
+      const gb = Number(quotaGbRaw);
+      if (!Number.isFinite(gb) || gb < 0) { $('#user-error').textContent = 'Enter a valid quota in GB.'; return; }
+      payload.quotaBytes = Math.round(gb * 1e9);
+    }
     if (role === 'FAMILY_USER') {
       payload.permissions = {
         canCreateTempUsers: fd.get('canCreateTempUsers') === 'on',
@@ -2737,6 +3297,7 @@ $('#user-form').addEventListener('submit', async (e) => {
       };
     }
   }
+
   try {
     await apiRequest(tempOnly ? '/users/temporary' : '/users', {
       method: 'POST',
@@ -2745,7 +3306,9 @@ $('#user-form').addEventListener('submit', async (e) => {
     });
     $('#user-modal').close();
     e.currentTarget.reset();
-    toast('Account created', 'ok');
+    selectedTempFolders.clear();
+    renderSelectedTempFolderChips();
+    toast(role === 'TEMPORARY_USER' ? 'Temporary guest created with timeline access' : 'Permanent family member created', 'ok');
     render();
   } catch (err) {
     $('#user-error').textContent = err.message;
@@ -2804,6 +3367,62 @@ $('#profile-form').addEventListener('submit', async (e) => {
     toast('Profile & OTP contact updated', 'ok');
   } catch (err) {
     $('#profile-error').textContent = err.message;
+  }
+});
+
+// Drive unlock modal form listeners
+$('#drive-unlock-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#drive-unlock-error').textContent = '';
+  const fd = new FormData(e.currentTarget);
+  try {
+    await apiRequest('/drive-lock/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        password: String(fd.get('password') || ''),
+        savePassword: fd.get('savePassword') === 'on',
+        autoUnlockOnBoot: fd.get('autoUnlockOnBoot') === 'on',
+      }),
+    });
+    $('#drive-unlock-modal').close();
+    toast('Storage drive unlocked!', 'ok');
+    render();
+  } catch (err) {
+    $('#drive-unlock-error').textContent = err.message;
+  }
+});
+$('#drive-unlock-saved-btn').addEventListener('click', async () => {
+  $('#drive-unlock-error').textContent = '';
+  try {
+    await apiRequest('/drive-lock/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ useSaved: true }),
+    });
+    $('#drive-unlock-modal').close();
+    toast('Drive unlocked using saved encrypted vault password!', 'ok');
+    render();
+  } catch (err) {
+    $('#drive-unlock-error').textContent = err.message;
+  }
+});
+$('#open-drive-reset-from-unlock').addEventListener('click', () => {
+  $('#drive-unlock-modal').close();
+  openResetDrivePasswordModal();
+});
+$('#drive-unlock-recheck-btn').addEventListener('click', async () => {
+  try {
+    const st = await apiRequest('/drive-lock/status');
+    if (!st?.enabled || !st.locked) {
+      $('#drive-unlock-modal').close();
+      toast('Storage drive is unlocked! Loading your files...', 'ok');
+      render();
+    } else {
+      toast('Drive is still locked — waiting for Family Admin to unlock it.', 'error');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
   }
 });
 

@@ -24,6 +24,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   margin: 0;
@@ -220,7 +221,7 @@ a:hover { text-decoration: underline; }
 }
 .quiet-button:hover { background: #f5f8fc; border-color: #c1cfe0; }
 .quiet-button:disabled { opacity: 0.45; cursor: not-allowed; }
-.quiet-button.sm, .primary-button.sm, .danger-button.sm { padding: 6px 10px; font-size: 12px; }
+.quiet-button.sm, .primary-button.sm, .secondary-button.sm, .danger-button.sm { padding: 6px 10px; font-size: 12px; }
 .danger-button {
   border: 1px solid #f5b9c2;
   border-radius: var(--radius-sm);
@@ -898,6 +899,49 @@ a:hover { text-decoration: underline; }
   margin: 0;
 }
 .checkbox-group legend { font-size: 12px; font-weight: 700; color: var(--ink-2); padding: 0 4px; }
+.modal-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+.folder-picker-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.folder-picker-row select { flex: 1; min-width: 0; }
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--blue);
+  border: 1px solid #bfd8fa;
+  font-size: 12px;
+  font-weight: 600;
+}
+.folder-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  font-weight: 800;
+}
+.folder-chip button:hover { color: var(--red); }
 
 .action-sheet { display: grid; gap: 6px; }
 .action-sheet button {

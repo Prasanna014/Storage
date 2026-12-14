@@ -246,6 +246,32 @@ export class MyNasClient {
     });
   }
 
+  driveLockStatus() {
+    return this.request<{
+      enabled: boolean;
+      locked: boolean;
+      driveLabel: string;
+      hasSavedPassword: boolean;
+      autoUnlockOnBoot: boolean;
+    }>('/drive-lock/status');
+  }
+
+  unlockDrive(input: { password?: string; useSaved?: boolean; savePassword?: boolean; autoUnlockOnBoot?: boolean }) {
+    return this.request('/drive-lock/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+
+  resetDrivePassword(input: { currentDrivePassword?: string; adminAccountPassword?: string; newPassword: string; savePassword?: boolean }) {
+    return this.request('/drive-lock/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+
   async uploadFileResumable(
     localUri: string,
     fileName: string,

@@ -45,19 +45,45 @@ export class FamilyStorageService {
 
   usage(userId: string) {
     this.cleanupReservations();
+    const filesystem = statfsSync(this.root);
+    const driveTotalBytes = filesystem.blocks * filesystem.bsize;
     const activeBytes = this.readFiles().filter((file) => file.ownerId === userId).reduce((total, file) => total + file.size, 0);
     const trashBytes = this.readTrash().filter((item) => item.file.ownerId === userId).reduce((total, item) => total + item.file.size, 0);
     const reservedBytes = this.readReservations().filter((item) => item.userId === userId).reduce((total, item) => total + item.bytes, 0);
     const quota = this.readQuotas().find((item) => item.userId === userId)?.limitBytes ?? null;
     const usedBytes = activeBytes + trashBytes;
-    return { userId, quotaBytes: quota, usedBytes, reservedBytes, remainingBytes: quota === null ? null : Math.max(0, quota - usedBytes - reservedBytes) };
+    const remainingBytes = quota === null ? null : Math.max(0, quota - usedBytes - reservedBytes);
+    const usedPercent = quota === null ? null : quota === 0 ? 100 : Math.min(100, Math.round((usedBytes / quota) * 100));
+    return { userId, quotaBytes: quota, usedBytes, reservedBytes, remainingBytes, usedPercent, driveTotalBytes };
   }
 
   familySummary() {
     const filesystem = statfsSync(this.root);
     const totalBytes = filesystem.blocks * filesystem.bsize;
     const users = this.authService.listUsers();
-    return { totalBytes, users: users.map((user) => ({ user: this.publicUser(user), usage: this.usage(user.id) })) };
+    const userEntries = users.map((user) => ({ user: this.publicUser(user), usage: this.usage(user.id) }));
+    const allocatedBytes = userEntries.reduce((sum, entry) => sum + (entry.usage.quotaBytes ?? 0), 0);
+    const unallocatedBytes = Math.max(0, totalBytes - allocatedBytes);
+    const totalUsedBytes = userEntries.reduce((sum, entry) => sum + entry.usage.usedBytes, 0);
+    const allocatedMemberCount = userEntries.filter((entry) => entry.usage.quotaBytes !== null).length;
+    return {
+      totalBytes,
+      allocatedBytes,
+      unallocatedBytes,
+      totalUsedBytes,
+      allocatedMemberCount,
+      users: userEntries,
+    };
+  }
+
+  assertQuotaAvailableForNewUser(limitBytes: number) {
+    if (!Number.isSafeInteger(limitBytes) || limitBytes < 0) {
+      throw new BadRequestException('Quota must be a non-negative whole number of bytes');
+    }
+    const summary = this.familySummary();
+    if (limitBytes > summary.unallocatedBytes) {
+      throw new ConflictException('Requested quota exceeds remaining unallocated drive capacity');
+    }
   }
 
   setQuota(actorId: string, userId: string, limitBytes: number) {

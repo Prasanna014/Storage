@@ -13,8 +13,21 @@ type AuthenticatedRequest = Request & {
 export declare class FamilyStorageController {
     private readonly familyStorage;
     constructor(familyStorage: FamilyStorageService);
+    myUsage(request: AuthenticatedRequest): {
+        userId: string;
+        quotaBytes: number | null;
+        usedBytes: number;
+        reservedBytes: number;
+        remainingBytes: number | null;
+        usedPercent: number | null;
+        driveTotalBytes: number;
+    };
     summary(): {
         totalBytes: number;
+        allocatedBytes: number;
+        unallocatedBytes: number;
+        totalUsedBytes: number;
+        allocatedMemberCount: number;
         users: {
             user: {
                 id: string;
@@ -30,11 +43,17 @@ export declare class FamilyStorageController {
                 usedBytes: number;
                 reservedBytes: number;
                 remainingBytes: number | null;
+                usedPercent: number | null;
+                driveTotalBytes: number;
             };
         }[];
     };
     allocateEqual(body: EqualAllocationDto, request: AuthenticatedRequest): {
         totalBytes: number;
+        allocatedBytes: number;
+        unallocatedBytes: number;
+        totalUsedBytes: number;
+        allocatedMemberCount: number;
         users: {
             user: {
                 id: string;
@@ -50,6 +69,8 @@ export declare class FamilyStorageController {
                 usedBytes: number;
                 reservedBytes: number;
                 remainingBytes: number | null;
+                usedPercent: number | null;
+                driveTotalBytes: number;
             };
         }[];
     };
@@ -59,6 +80,8 @@ export declare class FamilyStorageController {
         usedBytes: number;
         reservedBytes: number;
         remainingBytes: number | null;
+        usedPercent: number | null;
+        driveTotalBytes: number;
     };
     setQuota(id: string, body: QuotaDto, request: AuthenticatedRequest): {
         userId: string;
@@ -66,6 +89,8 @@ export declare class FamilyStorageController {
         usedBytes: number;
         reservedBytes: number;
         remainingBytes: number | null;
+        usedPercent: number | null;
+        driveTotalBytes: number;
     };
     private user;
 }
