@@ -44,6 +44,10 @@ MYNAS_GID="$(id -g mynas)"
 
 mkdir -p "${MOUNT_POINT}"
 
+# If Raspberry Pi OS Desktop automounted this partition under /media/..., release it cleanly first
+umount "${PARTITION}" >/dev/null 2>&1 || true
+umount "${MOUNT_POINT}" >/dev/null 2>&1 || true
+
 case "${FSTYPE}" in
   exfat)
     command -v fsck.exfat >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq exfatprogs)
