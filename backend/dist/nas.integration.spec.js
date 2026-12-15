@@ -695,6 +695,197 @@ describe('MyNAS API integration', () => {
         const recVerify = await request(app.getHttpServer()).post('/api/recovery/verify').set(authorization(adminToken)).expect(201);
         expect(recVerify.body.healthy).toBe(true);
         expect(recVerify.body.unindexedOnDisk).toEqual([]);
+        const setupInfo = await request(app.getHttpServer()).get('/api/wifi/setup/info').expect(200);
+        expect(setupInfo.body.claimed).toBe(true);
+        expect(setupInfo.body.setupHotspotSsid).toMatch(/^MyNAS-Setup-/);
+        await request(app.getHttpServer()).post('/api/wifi/setup/scan').send({}).expect(403);
+        await request(app.getHttpServer()).post('/api/wifi/setup/connect').send({ ssid: 'NeighborWifi', password: 'Password1234' }).expect(403);
+        await request(app.getHttpServer()).get('/api/wifi/status').set(authorization(memberToken)).expect(403);
+        const adminWifi = await request(app.getHttpServer()).get('/api/wifi/status').set(authorization(adminToken)).expect(200);
+        expect(adminWifi.body.setupHotspotSsid).toMatch(/^MyNAS-Setup-/);
+        expect(adminWifi.body.hotspotIp).toBe('10.42.0.1');
+    }, 25_000);
+    it('supports recallable contacts backup/restore, phone upgrade readiness, opt-in family album, batch/folder ZIP download, and PIN-locked Important IDs vault', async () => {
+        const backup1 = await request(app.getHttpServer())
+            .post('/api/contacts/backup')
+            .set(authorization(adminToken))
+            .send({
+            deviceName: 'Vijay iPhone 16',
+            contacts: [
+                { name: 'Mom', phones: ['+919876500001'], emails: ['mom@example.com'], organization: 'Family' },
+                { name: 'Dr. Sharma', phones: ['+919876500002'], note: 'Family Doctor' },
+            ],
+        })
+            .expect(201);
+        expect(backup1.body.totalContacts).toBe(2);
+        expect(backup1.body.readyForNewPhone).toBe(true);
+        const vcfInput = [
+            'BEGIN:VCARD',
+            'VERSION:3.0',
+            'FN:Mom',
+            'TEL;TYPE=CELL:+919876500001',
+            'TEL;TYPE=HOME:+9144223344',
+            'END:VCARD',
+            'BEGIN:VCARD',
+            'VERSION:3.0',
+            'FN:Dad',
+            'TEL;TYPE=CELL:+919876500003',
+            'EMAIL;TYPE=INTERNET:dad@example.com',
+            'END:VCARD',
+        ].join('\r\n');
+        const backup2 = await request(app.getHttpServer())
+            .post('/api/contacts/backup')
+            .set(authorization(adminToken))
+            .send({ deviceName: 'iPhone Export', vcfContent: vcfInput, mergeExisting: true })
+            .expect(201);
+        expect(backup2.body.totalContacts).toBe(3);
+        const searchContacts = await request(app.getHttpServer())
+            .get('/api/contacts/list?q=sharma')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(searchContacts.body.contacts).toHaveLength(1);
+        expect(searchContacts.body.contacts[0].name).toBe('Dr. Sharma');
+        const exportedVcf = await request(app.getHttpServer())
+            .get('/api/contacts/export.vcf')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(exportedVcf.headers['content-type']).toContain('text/vcard');
+        expect(exportedVcf.text).toContain('BEGIN:VCARD');
+        expect(exportedVcf.text).toContain('FN:Mom');
+        expect(exportedVcf.text).toContain('+919876500003');
+        const photoForAlbum = await request(app.getHttpServer())
+            .post('/api/files/upload')
+            .set(authorization(adminToken))
+            .attach('file', Buffer.from('fake-family-photo-jpeg-data'), { filename: 'diwali-family.jpg', contentType: 'image/jpeg' })
+            .expect(201);
+        const readiness = await request(app.getHttpServer())
+            .get('/api/backup-progress/readiness')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(readiness.body.zeroSubscriptionFee).toBe(true);
+        expect(readiness.body.contactsCount).toBe(3);
+        expect(readiness.body.verifiedBackedUpMedia).toBeGreaterThanOrEqual(1);
+        expect(readiness.body.ready).toBe(true);
+        expect(readiness.body.scorePercent).toBe(100);
+        await request(app.getHttpServer())
+            .post('/api/family-album/add')
+            .set(authorization(adminToken))
+            .send({ fileId: photoForAlbum.body.id, caption: 'Diwali 2026 Celebration' })
+            .expect(201);
+        const memberAlbum = await request(app.getHttpServer())
+            .get('/api/family-album')
+            .set(authorization(memberToken))
+            .expect(200);
+        expect(memberAlbum.body.some((item) => item.id === photoForAlbum.body.id && item.albumCaption === 'Diwali 2026 Celebration')).toBe(true);
+        const memberAlbumDl = await request(app.getHttpServer())
+            .get(`/api/files/${photoForAlbum.body.id}/download`)
+            .set(authorization(memberToken))
+            .expect(200);
+        expect(memberAlbumDl.body.toString('utf8')).toBe('fake-family-photo-jpeg-data');
+        const guestFolder = await request(app.getHttpServer())
+            .post('/api/folders')
+            .set(authorization(adminToken))
+            .send({ name: 'Wedding Guest Album' })
+            .expect(201);
+        const guestPhoto = await request(app.getHttpServer())
+            .post(`/api/files/upload?parentId=${guestFolder.body.id}`)
+            .set(authorization(adminToken))
+            .attach('file', Buffer.from('wedding-photo-bytes-123'), { filename: 'stage.jpg', contentType: 'image/jpeg' })
+            .expect(201);
+        await request(app.getHttpServer())
+            .post('/api/users')
+            .set(authorization(adminToken))
+            .send({
+            username: 'zip-guest',
+            displayName: 'Guest Rahul',
+            password: 'GuestTempPassword!123',
+            role: 'TEMPORARY_USER',
+            durationHours: 24,
+            sharedFolderIds: [guestFolder.body.id],
+            sharePermission: 'DOWNLOAD',
+        })
+            .expect(201);
+        const guestFirst = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'zip-guest', password: 'GuestTempPassword!123' })
+            .expect(200);
+        await request(app.getHttpServer())
+            .post('/api/auth/password/setup')
+            .set(authorization(guestFirst.body.accessToken))
+            .send({ password: 'GuestActivatedPass!99' })
+            .expect(204);
+        const guestLogin = await request(app.getHttpServer())
+            .post('/api/auth/login')
+            .send({ username: 'zip-guest', password: 'GuestActivatedPass!99' })
+            .expect(200);
+        const guestToken = guestLogin.body.accessToken;
+        await request(app.getHttpServer()).get('/api/family-album').set(authorization(guestToken)).expect(403);
+        await request(app.getHttpServer()).get('/api/contacts/summary').set(authorization(guestToken)).expect(403);
+        const folderZipRes = await request(app.getHttpServer())
+            .get(`/api/folders/${guestFolder.body.id}/download-zip`)
+            .set(authorization(guestToken))
+            .buffer(true)
+            .parse((res, cb) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+            .expect(200);
+        expect(folderZipRes.headers['content-type']).toContain('application/zip');
+        expect(folderZipRes.body.subarray(0, 4).toString('hex')).toBe('504b0304');
+        expect(folderZipRes.body.toString('utf8')).toContain('stage.jpg');
+        expect(folderZipRes.body.toString('utf8')).toContain('wedding-photo-bytes-123');
+        const batchZipRes = await request(app.getHttpServer())
+            .post('/api/files/download-zip')
+            .set(authorization(adminToken))
+            .send({ fileIds: [photoForAlbum.body.id, guestPhoto.body.id] })
+            .buffer(true)
+            .parse((res, cb) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+            .expect(200);
+        expect(batchZipRes.body.subarray(0, 4).toString('hex')).toBe('504b0304');
+        expect(batchZipRes.body.toString('utf8')).toContain('diwali-family.jpg');
+        await request(app.getHttpServer())
+            .delete(`/api/family-album/${photoForAlbum.body.id}`)
+            .set(authorization(adminToken))
+            .expect(204);
+        await request(app.getHttpServer())
+            .get(`/api/files/${photoForAlbum.body.id}/download`)
+            .set(authorization(memberToken))
+            .expect(403);
+        const pinBefore = await request(app.getHttpServer())
+            .get('/api/vault/pin/status')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(pinBefore.body.configured).toBe(false);
+        await request(app.getHttpServer())
+            .post('/api/vault/pin/set')
+            .set(authorization(adminToken))
+            .send({ pin: '2468' })
+            .expect(200);
+        const pinAfter = await request(app.getHttpServer())
+            .get('/api/vault/pin/status')
+            .set(authorization(adminToken))
+            .expect(200);
+        expect(pinAfter.body.configured).toBe(true);
+        await request(app.getHttpServer())
+            .post('/api/vault/pin/verify')
+            .set(authorization(adminToken))
+            .send({ pin: '9999' })
+            .expect(401);
+        await request(app.getHttpServer())
+            .post('/api/vault/pin/verify')
+            .set(authorization(adminToken))
+            .send({ pin: '2468' })
+            .expect(200)
+            .expect(({ body }) => expect(body.unlocked).toBe(true));
+        await request(app.getHttpServer()).post('/api/recovery/sync').set(authorization(adminToken)).expect(201);
+        const verifyAfterContacts = await request(app.getHttpServer()).post('/api/recovery/verify').set(authorization(adminToken)).expect(201);
+        expect(verifyAfterContacts.body.healthy).toBe(true);
+        expect(verifyAfterContacts.body.unindexedOnDisk).toEqual([]);
     }, 25_000);
 });
 //# sourceMappingURL=nas.integration.spec.js.map

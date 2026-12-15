@@ -1,0 +1,30 @@
+[
+  {
+    "jti": "ccdfb11d-2a22-4cbb-9515-b56cda6106e3",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "username": "ui-admin",
+    "displayName": "ui-admin",
+    "role": "ADMIN",
+    "ipAddress": "::ffff:127.0.0.1",
+    "userAgent": "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-IN) WindowsPowerShell/5.1.26100.9711",
+    "deviceId": "a8efb855334d41bd3743247c",
+    "deviceName": "Windows PC · Client",
+    "createdAt": "2026-12-15T14:07:47.520Z",
+    "lastSeenAt": "2026-12-15T14:07:49.388Z",
+    "expiresAt": "2026-12-15T15:07:47.502Z"
+  },
+  {
+    "jti": "b9c188a8-0763-4472-8236-b705d9c43da7",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "username": "ui-admin",
+    "displayName": "ui-admin",
+    "role": "ADMIN",
+    "ipAddress": "::ffff:127.0.0.1",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "deviceId": "100da690cd57b9baf07d01f0",
+    "deviceName": "Windows PC · Edge",
+    "createdAt": "2026-12-15T13:59:29.156Z",
+    "lastSeenAt": "2026-12-15T14:08:13.556Z",
+    "expiresAt": "2026-12-15T14:59:29.147Z"
+  }
+]

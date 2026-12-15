@@ -28,9 +28,24 @@ echo "=============================================================="
 echo "  MyNAS — COMPLETE ONE-FILE RASPBERRY PI 5 SETUP"
 echo "=============================================================="
 
-echo "[1/5] Installing required appliance packages..."
+echo "[1/6] Installing required appliance packages (including mDNS & Wi-Fi hotspot support)..."
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates openssl ffmpeg smartmontools exfatprogs ntfs-3g cryptsetup
+apt-get install -y -qq curl ca-certificates openssl ffmpeg smartmontools exfatprogs ntfs-3g cryptsetup avahi-daemon network-manager dnsmasq-base
+systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
+systemctl enable --now NetworkManager >/dev/null 2>&1 || true
+
+# Set friendly any-router local hostname (http://mynas.local:3000) if still default
+if [[ "$(hostname 2>/dev/null || true)" == "raspberrypi" ]]; then
+  hostnamectl set-hostname mynas || true
+fi
+
+# Prevent Raspberry Pi 5 USB HDD disconnects & sleep during large phone backups
+if [[ -f /boot/firmware/config.txt ]] && ! grep -q '^usb_max_current_enable=1' /boot/firmware/config.txt; then
+  echo "usb_max_current_enable=1" >> /boot/firmware/config.txt
+fi
+if [[ -f /boot/firmware/cmdline.txt ]] && ! grep -q 'usbcore.autosuspend=-1' /boot/firmware/cmdline.txt; then
+  sed -i 's/$/ usbcore.autosuspend=-1/' /boot/firmware/cmdline.txt
+fi
 
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]]; then
   echo "Installing Node.js 22 LTS..."
@@ -39,7 +54,7 @@ if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | sed 's/v//' | cut -d. -f
 fi
 
 echo ""
-echo "[2/5] Detecting attached USB / External Storage Drives..."
+echo "[2/6] Detecting attached USB / External Storage Drives..."
 lsblk -o NAME,PATH,SIZE,FSTYPE,LABEL,MODEL,TRAN
 echo ""
 echo "NOTE: If you have a Seagate password-protected drive using Seagate Toolkit,"
@@ -58,13 +73,19 @@ if ! mountpoint -q "${DATA_ROOT}"; then
 fi
 
 echo ""
-echo "[3/5] Installing Raspberry Pi Safe Power & Eject helper..."
+echo "[3/6] Installing Raspberry Pi Safe Power, Eject & Plug-and-Play Wi-Fi Helpers..."
 install -d -m 0750 /usr/local/lib/mynas
 install -o root -g root -m 0750 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-power-helper" /usr/local/lib/mynas/mynas-power-helper
 install -o root -g root -m 0440 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-power.sudoers" /etc/sudoers.d/mynas-power
+install -o root -g root -m 0750 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-wifi-helper" /usr/local/lib/mynas/mynas-wifi-helper
+install -o root -g root -m 0440 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-wifi.sudoers" /etc/sudoers.d/mynas-wifi
+install -o root -g root -m 0750 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-wifi-watchdog.sh" /usr/local/lib/mynas/mynas-wifi-watchdog.sh
+install -o root -g root -m 0644 "${REPO_ROOT}/infrastructure/systemd/mynas-wifi-watchdog.service" /etc/systemd/system/mynas-wifi-watchdog.service
+install -o root -g root -m 0755 "${REPO_ROOT}/infrastructure/raspberry-pi/mynas-device-guardian.js" /usr/local/lib/mynas/mynas-device-guardian.js
+install -o root -g root -m 0644 "${REPO_ROOT}/infrastructure/systemd/mynas-device-guardian.service" /etc/systemd/system/mynas-device-guardian.service
 
 echo ""
-echo "[4/5] Installing & starting MyNAS Appliance Service..."
+echo "[4/6] Installing & starting MyNAS Appliance + Auto-Hotspot Watchdog Services..."
 MYNAS_DATA_ROOT="${DATA_ROOT}" bash "${REPO_ROOT}/scripts/install-raspberry-pi.sh"
 
 # Enable hardware safe-shutdown/eject & optional LUKS unlock support in /etc/mynas/mynas.env
@@ -75,7 +96,7 @@ if [[ -f "${ENV_FILE}" ]]; then
 fi
 
 echo ""
-echo "[5/5] Choose Secure Remote Access Mode (Zero Router Port Forwarding):"
+echo "[5/6] Choose Secure Remote Access Mode (Zero Router Port Forwarding):"
 echo "  1) Tailscale Private HTTPS  (Most secure for personal/family data — zero public exposure!)"
 echo "  2) Cloudflare Tunnel HTTPS  (Custom HTTPS domain, no VPN app needed — add Cloudflare Access OTP)"
 echo "  3) Skip for now             (Home Wi-Fi LAN only)"
@@ -86,7 +107,8 @@ case "${REMOTE_CHOICE}" in
     if ! command -v tailscale >/dev/null 2>&1; then
       curl -fsSL https://tailscale.com/install.sh | sh
     fi
-    tailscale up --ssh
+    # Security hardening: do NOT enable Tailscale SSH automatically; keep least-privilege tailnet access.
+    tailscale up
     bash "${REPO_ROOT}/scripts/enable-tailscale-serve.sh"
     TS_URL="$(tailscale serve status | grep -oE 'https://[^ ]+' | head -n1 || true)"
     if [[ -n "${TS_URL}" && -f "${ENV_FILE}" ]]; then
@@ -107,18 +129,42 @@ case "${REMOTE_CHOICE}" in
     ;;
 esac
 
+echo ""
+echo "[6/6] Saving Unique Box Sticker Credentials (/etc/mynas/box-sticker-qr.json)..."
 LAN_IP="$(hostname -I | awk '{print $1}')"
+HOST_LOCAL="$(hostname 2>/dev/null || echo mynas)"
+DEV_CODE="$(grep '^MYNAS_DEVICE_CODE=' "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- || echo 'mynas-home')"
+HS_SSID="$(grep '^MYNAS_SETUP_HOTSPOT_SSID=' "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- || echo 'MyNAS-Setup-HOME')"
+HS_PASS="$(grep '^MYNAS_SETUP_HOTSPOT_PASSWORD=' "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+CLAIM_PIN="$(grep '^MYNAS_FACTORY_CLAIM_CODE=' "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- || true)"
+PUB_URL="$(grep '^MYNAS_PUBLIC_URL=' "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- || echo "http://${LAN_IP}:3000")"
+
+cat > /etc/mynas/box-sticker-qr.json <<EOF
+{"product":"MyNAS","version":1,"deviceCode":"${DEV_CODE}","setupHotspotSsid":"${HS_SSID}","setupHotspotPassword":"${HS_PASS}","claimCode":"${CLAIM_PIN}","lanUrl":"http://${HOST_LOCAL}.local:3000","remoteUrl":"${PUB_URL}"}
+EOF
+chmod 0600 /etc/mynas/box-sticker-qr.json
+
 echo ""
 echo "=============================================================="
 echo "  MyNAS RASPBERRY PI 5 APPLIANCE IS LIVE!"
 echo "=============================================================="
-echo "  Home Wi-Fi URL : http://${LAN_IP}:3000"
+echo "  Any-Router URL : http://${HOST_LOCAL}.local:3000"
+echo "  Home Wi-Fi IP  : http://${LAN_IP}:3000"
+echo "  Remote URL     : ${PUB_URL}"
 echo "  Health Check   : $(curl -s http://127.0.0.1:3000/api/health || echo 'starting...')"
-echo "  Data Drive     : ${DATA_ROOT} (Human-readable files/ + OPEN_MY_FILES_OFFLINE.html)"
+echo "  Data Drive     : ${DATA_ROOT} (Per-user AES-256-GCM vault + OPEN_MY_FILES_OFFLINE.html)"
 echo "  Pi Meta Mirror : /var/lib/mynas/metadata-backup (Burned-Pi protection active)"
 echo ""
+echo "  --- UNIQUE BOX STICKER (FOR ANY-NETWORK WI-FI SETUP) ---"
+echo "  Box ID               : ${DEV_CODE}"
+echo "  Setup Hotspot Wi-Fi  : ${HS_SSID}  (auto-opens at 10.42.0.1 if Wi-Fi is lost)"
+echo "  Setup Hotspot Pass   : ${HS_PASS}"
+echo "  Box Claim PIN        : ${CLAIM_PIN}"
+echo "  Box QR JSON          : /etc/mynas/box-sticker-qr.json"
+echo ""
 echo "  Next Steps:"
-echo "   1. Open http://${LAN_IP}:3000 on your phone/computer and sign in."
-echo "   2. Go to Storage & Recovery -> Set Drive Password to require a drive password after login."
-echo "   3. Go to Phone Backup on your iPhone Safari to back up your photos & videos!"
+echo "   1. Open http://${HOST_LOCAL}.local:3000 (or http://${LAN_IP}:3000) on your phone/PC."
+echo "   2. Go to Settings -> Wi-Fi Manager to switch/manage Home Wi-Fi from your phone."
+echo "   3. Go to Storage & Recovery -> Set Drive Password (Admin unlocks once for family)."
+echo "   4. Go to Phone Backup on iPhone Safari to back up your photos & videos!"
 echo "=============================================================="

@@ -11,6 +11,8 @@ interface MetadataArtifactMap {
     quotas: unknown[];
     versions: unknown[];
     userVaults?: unknown[];
+    familyAlbum?: unknown[];
+    applianceConfig?: Record<string, unknown> | null;
     storageManifest: Record<string, unknown> | null;
 }
 export interface RecoveryBundle {
@@ -112,7 +114,27 @@ export declare class RecoveryService implements OnModuleInit, OnModuleDestroy {
         missingFromDisk: string[];
         unindexedOnDisk: string[];
     };
-    rebuildFromMirror(actorId: string, preferredSource?: 'hdd' | 'pi-local'): {
+    previewRebuild(preferredSource?: 'hdd' | 'pi-local'): {
+        preview: boolean;
+        sourceUsed: "hdd" | "pi-local";
+        bundleId: string;
+        bundleCreatedAt: string;
+        wouldOverwriteNewer: boolean;
+        newerLiveFileCount: number;
+        bundleCounts: {
+            users: number;
+            files: number;
+            folders: number;
+            trash: number;
+            shares: number;
+            familyShares: number;
+            quotas: number;
+        };
+        liveIndexedCount: number;
+    };
+    rebuildFromMirror(actorId: string, preferredSource?: 'hdd' | 'pi-local', options?: {
+        confirmOverwriteNewer?: boolean;
+    }): {
         sourceUsed: "hdd" | "pi-local";
         restoredFromBundleId: string;
         restoredUsers: number;
@@ -136,6 +158,8 @@ export declare class RecoveryService implements OnModuleInit, OnModuleDestroy {
             };
         };
     };
+    private loadPreferredBundle;
+    private findNewerLiveFiles;
     private buildBundle;
     private writeBundleToMirror;
     private inspectMirror;
@@ -144,6 +168,7 @@ export declare class RecoveryService implements OnModuleInit, OnModuleDestroy {
     private scanDiskFiles;
     private readArray;
     private readObject;
+    private readSanitizedApplianceConfig;
     private atomicWriteJson;
     private ensureDir;
     private sha256;

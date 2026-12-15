@@ -1,17 +1,20 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
-import { accessSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from 'fs';
+import { accessSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from 'fs';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { spawn, spawnSync } from 'child_process';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { AuthenticatedUser, Role } from './auth.types';
+import { ContactsService } from './contacts.service';
 import { durableCommitFile, durableCopyFile, durableWriteJson, durableWriteText, fsyncPath, sanitizePortableName } from './durable-fs';
 import { FamilyStorageService } from './family-storage.service';
 import { AuthService } from './auth.service';
 import { RecoveryService } from './recovery.service';
 import { UserVaultService, VAULT_FILE_SUFFIX } from './user-vault.service';
 import { buildOfflineVaultHtml } from './offline-vault-html';
+import { FamilyAlbumService } from './family-album.service';
+import { buildZipBuffer, ZipEntryInput } from './zip-builder';
 
 export interface NasFile {
   id: string;
@@ -131,11 +134,14 @@ export interface BackupJob {
   id: string;
   name: string;
   retentionCount: number;
+  scheduleIntervalHours?: number;
+  incremental?: boolean;
   createdAt: string;
   createdBy: string;
   lastRunAt?: string;
   lastResult?: 'completed' | 'failed';
   lastSnapshotId?: string;
+  lastIncrementalReused?: number;
   lastError?: string;
 }
 
@@ -171,9 +177,10 @@ interface DeviceRecord {
 type RemoteAccessStatus = 'not configured' | 'disconnected' | 'configured';
 
 @Injectable()
-export class NasService {
+export class NasService implements OnModuleInit, OnModuleDestroy {
   private readonly root = resolve(process.env.MYNAS_DATA_ROOT ?? join(process.cwd(), 'data'));
   private readonly startedAt = Date.now();
+  private backupSchedulerTimer?: NodeJS.Timeout;
   private readonly filesRoot = join(this.root, 'files');
   private readonly systemRoot = join(this.root, '.nas-system');
   private readonly trashRoot = join(this.systemRoot, 'trash');
@@ -205,6 +212,8 @@ export class NasService {
     private readonly authService: AuthService,
     @Optional() private readonly recoveryService?: RecoveryService,
     @Optional() private readonly userVault?: UserVaultService,
+    @Optional() private readonly familyAlbum?: FamilyAlbumService,
+    @Optional() private readonly contactsService?: ContactsService,
   ) {
     this.assertDataRootMounted();
     mkdirSync(this.filesRoot, { recursive: true });
@@ -228,6 +237,34 @@ export class NasService {
     this.ensureDeviceRegistration();
     this.refreshStorageManifest();
     this.refreshOfflinePortableCatalog();
+  }
+
+  onModuleInit() {
+    // Lightweight automated backup scheduler (runs due jobs without external cron)
+    this.backupSchedulerTimer = setInterval(() => {
+      void this.runDueScheduledBackups();
+    }, 15 * 60_000);
+    this.backupSchedulerTimer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.backupSchedulerTimer) clearInterval(this.backupSchedulerTimer);
+  }
+
+  private async runDueScheduledBackups() {
+    if (!process.env.MYNAS_BACKUP_ROOT?.trim()) return;
+    const now = Date.now();
+    for (const job of this.readBackupJobs()) {
+      if (!job.scheduleIntervalHours || job.scheduleIntervalHours < 1) continue;
+      const lastMs = job.lastRunAt ? new Date(job.lastRunAt).getTime() : 0;
+      if (now - lastMs >= job.scheduleIntervalHours * 3600_000) {
+        try {
+          await this.runBackupJob({ id: 'scheduler', username: 'scheduler', displayName: 'Backup Scheduler', role: Role.ADMIN }, job.id);
+        } catch {
+          // Failure is already persisted to job.lastResult='failed' and audited
+        }
+      }
+    }
   }
 
   health() {
@@ -399,6 +436,7 @@ export class NasService {
     const safeName = this.safeName(name);
     this.assertUploadParent(user, parentId);
     this.assertNameAvailable(user.id, safeName, undefined, parentId);
+    this.assertDiskSpaceAvailable(content.length);
     this.familyStorage.assertCanStore(user.id, content.length);
     const uploadId = crypto.randomUUID();
     this.familyStorage.reserve(user.id, uploadId, content.length);
@@ -421,6 +459,7 @@ export class NasService {
     if (!Number.isSafeInteger(expectedSize) || expectedSize < 1 || expectedSize > this.maxUploadBytes) throw new BadRequestException(`Upload size must be between 1 and ${this.maxUploadBytes} bytes`);
     this.assertUploadParent(user, parentId);
     this.assertNameAvailable(user.id, safeName, undefined, parentId);
+    this.assertDiskSpaceAvailable(expectedSize);
     if (this.readUploadSessions().some((session) => session.ownerId === user.id && session.name.toLocaleLowerCase() === safeName.toLocaleLowerCase())) throw new ConflictException('An upload with that name is already in progress');
     const session: UploadSession = {
       id: crypto.randomUUID(), ownerId: user.id, owner: user.displayName, name: safeName, parentId, expectedSize, receivedSize: 0,
@@ -477,12 +516,29 @@ export class NasService {
     return this.activateScannedUpload(user, session, 'resumable');
   }
 
-  createBackupJob(user: AuthenticatedUser, name: string, retentionCount = 7) {
+  createBackupJob(
+    user: AuthenticatedUser,
+    name: string,
+    retentionCount = 7,
+    scheduleIntervalHours?: number,
+    incremental = true,
+  ) {
     const safeName = this.safeName(name);
     if (!Number.isSafeInteger(retentionCount) || retentionCount < 1 || retentionCount > 100) throw new BadRequestException('Retention count must be between 1 and 100');
-    const job: BackupJob = { id: crypto.randomUUID(), name: safeName, retentionCount, createdAt: new Date().toISOString(), createdBy: user.id };
+    if (scheduleIntervalHours !== undefined && (!Number.isSafeInteger(scheduleIntervalHours) || scheduleIntervalHours < 1 || scheduleIntervalHours > 720)) {
+      throw new BadRequestException('Schedule interval must be between 1 and 720 hours');
+    }
+    const job: BackupJob = {
+      id: crypto.randomUUID(),
+      name: safeName,
+      retentionCount,
+      ...(scheduleIntervalHours ? { scheduleIntervalHours } : {}),
+      incremental,
+      createdAt: new Date().toISOString(),
+      createdBy: user.id,
+    };
     this.writeBackupJobs([job, ...this.readBackupJobs()]);
-    this.audit('backup.job_created', user.id, job.id, job.name);
+    this.audit('backup.job_created', user.id, job.id, `${job.name};schedule=${scheduleIntervalHours ?? 'manual'};incremental=${incremental}`);
     return job;
   }
 
@@ -499,18 +555,59 @@ export class NasService {
     const snapshotId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomUUID()}`;
     const temporaryRoot = join(jobRoot, `.${snapshotId}.tmp`);
     const snapshotRoot = join(jobRoot, snapshotId);
+
+    // Load previous snapshot manifest for incremental deduplication (reuses unchanged files via hardlink)
+    let prevSnapshotRoot: string | undefined;
+    let prevChecksums: Record<string, string> | undefined;
+    if (job.incremental !== false && job.lastSnapshotId) {
+      const candidateRoot = join(jobRoot, job.lastSnapshotId);
+      const candidateManifest = join(candidateRoot, 'backup-manifest.json');
+      if (existsSync(candidateManifest)) {
+        try {
+          const parsed = JSON.parse(readFileSync(candidateManifest, 'utf8')) as { checksums?: Record<string, string> };
+          if (parsed.checksums) {
+            prevSnapshotRoot = candidateRoot;
+            prevChecksums = parsed.checksums;
+          }
+        } catch {
+          // Fall back cleanly to full snapshot
+        }
+      }
+    }
+
     try {
       mkdirSync(temporaryRoot, { recursive: true, mode: 0o700 });
       const checksums: Record<string, string> = {};
-      await this.copyDataTree(this.root, join(temporaryRoot, 'customer-data'), checksums);
-      writeFileSync(join(temporaryRoot, 'backup-manifest.json'), `${JSON.stringify({ schemaVersion: 3, snapshotId, createdAt: new Date().toISOString(), jobId: job.id, includesCustomerContent: true, checksums }, null, 2)}\n`, { mode: 0o600 });
+      const stats = { copied: 0, reused: 0 };
+      await this.copyDataTree(this.root, join(temporaryRoot, 'customer-data'), checksums, '', prevSnapshotRoot, prevChecksums, stats);
+      durableWriteJson(
+        join(temporaryRoot, 'backup-manifest.json'),
+        {
+          schemaVersion: 3,
+          snapshotId,
+          createdAt: new Date().toISOString(),
+          jobId: job.id,
+          incremental: Boolean(prevSnapshotRoot),
+          reusedUnchangedFiles: stats.reused,
+          copiedFiles: stats.copied,
+          includesCustomerContent: true,
+          checksums,
+        },
+        0o600,
+      );
       await this.renameWithRetry(temporaryRoot, snapshotRoot);
       const snapshots = readdirSync(jobRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name).sort().reverse();
       for (const expired of snapshots.slice(job.retentionCount)) rmSync(join(jobRoot, expired), { recursive: true, force: true });
-      Object.assign(job, { lastRunAt: new Date().toISOString(), lastResult: 'completed', lastSnapshotId: snapshotId, lastError: undefined });
+      Object.assign(job, {
+        lastRunAt: new Date().toISOString(),
+        lastResult: 'completed',
+        lastSnapshotId: snapshotId,
+        lastIncrementalReused: stats.reused,
+        lastError: undefined,
+      });
       this.writeBackupJobs(this.readBackupJobs().map((item) => item.id === id ? job : item));
-      this.audit('backup.completed', user.id, job.id, snapshotId);
-      return { ...job, snapshotPath: join(job.id, snapshotId) };
+      this.audit('backup.completed', user.id, job.id, `${snapshotId};reused=${stats.reused};copied=${stats.copied}`);
+      return { ...job, snapshotPath: join(job.id, snapshotId), reusedUnchangedFiles: stats.reused, copiedFiles: stats.copied };
     } catch (error) {
       rmSync(temporaryRoot, { recursive: true, force: true });
       Object.assign(job, { lastRunAt: new Date().toISOString(), lastResult: 'failed', lastError: error instanceof Error ? error.message.slice(0, 240) : 'Backup failed' });
@@ -574,10 +671,20 @@ export class NasService {
   thumbnail(user: AuthenticatedUser, id: string) {
     const file = this.findReadableFile(user, id, 'VIEW');
     const thumbnailPath = join(this.thumbnailsRoot, `${file.id}.jpg`);
-    if (!existsSync(thumbnailPath)) {
-      throw new NotFoundException('Thumbnail not available');
+    if (existsSync(thumbnailPath)) {
+      return { stream: createReadStream(thumbnailPath), mimeType: 'image/jpeg', immutable: true };
     }
-    return createReadStream(thumbnailPath);
+    // Zero-delay fallback for newly uploaded images while sharp finishes in background
+    if (file.type === 'image') {
+      const contentPath = this.contentPath(file);
+      if (existsSync(contentPath)) {
+        const stream = file.encrypted && this.userVault
+          ? this.userVault.createDecryptedReadStream(file.ownerId, contentPath)
+          : createReadStream(contentPath);
+        return { stream, mimeType: this.guessContentType(file.name, file.type), immutable: false };
+      }
+    }
+    throw new NotFoundException('Thumbnail not available');
   }
 
   createFolder(user: AuthenticatedUser, name: string, parentId?: string) {
@@ -1855,7 +1962,28 @@ export class NasService {
   }
 
   private writeQuarantinedItems(items: QuarantinedItem[]) {
-    writeFileSync(this.quarantineIndexPath, `${JSON.stringify(items, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.quarantineIndexPath, items, 0o600);
+  }
+
+  private assertDiskSpaceAvailable(requiredBytes: number) {
+    try {
+      const fsStat = statfsSync(this.root);
+      const totalBytes = fsStat.blocks * fsStat.bsize;
+      const availableBytes = fsStat.bavail * fsStat.bsize;
+      const configuredMin = Number(process.env.MYNAS_MIN_FREE_BYTES);
+      const safetyReserve = Number.isSafeInteger(configuredMin) && configuredMin >= 0
+        ? configuredMin
+        : Math.min(256 * 1024 * 1024, Math.floor(totalBytes * 0.02));
+      if (availableBytes - requiredBytes < safetyReserve) {
+        this.audit('storage.disk_full_blocked', 'system', '*', `avail=${availableBytes};req=${requiredBytes};reserve=${safetyReserve}`);
+        throw new HttpException(
+          'Storage drive is nearly full. Free up space or empty Trash before uploading more files.',
+          507,
+        );
+      }
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+    }
   }
 
   private quarantinePath(id: string) {
@@ -1926,7 +2054,7 @@ export class NasService {
   }
 
   private writeBackupJobs(jobs: BackupJob[]) {
-    writeFileSync(this.backupJobsPath, `${JSON.stringify(jobs, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.backupJobsPath, jobs, 0o600);
   }
 
   private backupRoot() {
@@ -1956,16 +2084,49 @@ export class NasService {
     }
   }
 
-  private async copyDataTree(sourceRoot: string, targetRoot: string, checksums: Record<string, string>, relativeRoot = '') {
+  private async copyDataTree(
+    sourceRoot: string,
+    targetRoot: string,
+    checksums: Record<string, string>,
+    relativeRoot = '',
+    prevSnapshotRoot?: string,
+    prevChecksums?: Record<string, string>,
+    stats = { copied: 0, reused: 0 },
+  ) {
     mkdirSync(targetRoot, { recursive: true, mode: 0o700 });
     for (const entry of readdirSync(sourceRoot, { withFileTypes: true })) {
       const source = join(sourceRoot, entry.name);
       const relative = [relativeRoot, entry.name].filter(Boolean).join('/');
       const target = join(targetRoot, entry.name);
       if (entry.isDirectory()) {
-        await this.copyDataTree(source, target, checksums, relative);
+        await this.copyDataTree(source, target, checksums, relative, prevSnapshotRoot, prevChecksums, stats);
       } else if (entry.isFile()) {
-        checksums[`customer-data/${relative}`] = await this.copyAndHash(source, target);
+        const manifestKey = `customer-data/${relative}`;
+        let linked = false;
+        if (prevSnapshotRoot && prevChecksums?.[manifestKey]) {
+          const prevFile = join(prevSnapshotRoot, manifestKey);
+          if (existsSync(prevFile)) {
+            try {
+              const srcStat = statSync(source);
+              const prevStat = statSync(prevFile);
+              if (srcStat.size === prevStat.size) {
+                const currentSha = await this.hashFile(source);
+                if (currentSha === prevChecksums[manifestKey]) {
+                  linkSync(prevFile, target);
+                  checksums[manifestKey] = currentSha;
+                  stats.reused += 1;
+                  linked = true;
+                }
+              }
+            } catch {
+              linked = false;
+            }
+          }
+        }
+        if (!linked) {
+          checksums[manifestKey] = await this.copyAndHash(source, target);
+          stats.copied += 1;
+        }
       } else if (entry.isSymbolicLink()) {
         throw new BadRequestException(`Backup refused symbolic link: ${relative}`);
       }
@@ -2221,10 +2382,189 @@ export class NasService {
     return file;
   }
 
+  assertOwnsFileForFamilyAlbum(user: AuthenticatedUser, fileId: string) {
+    const file = this.findActiveFile(user, fileId);
+    if (file.isFolder) throw new BadRequestException('Only photos, videos, or files can be added to the Family Shared Album');
+    return file;
+  }
+
+  listFamilyAlbumItems(user: AuthenticatedUser) {
+    if (user.role !== Role.ADMIN && user.role !== Role.FAMILY_USER) {
+      throw new ForbiddenException('Only permanent family members can view the Family Shared Album');
+    }
+    const entries = this.familyAlbum?.listEntries() ?? [];
+    const byId = new Map(this.readFiles().map((f) => [f.id, f]));
+    const items: Array<NasFile & { albumCaption?: string; sharedByName: string; addedToAlbumAt: string }> = [];
+    for (const entry of entries) {
+      const file = byId.get(entry.fileId);
+      if (!file || file.isFolder) continue;
+      items.push({
+        ...file,
+        ...(entry.caption ? { albumCaption: entry.caption } : {}),
+        sharedByName: entry.ownerName,
+        addedToAlbumAt: entry.addedAt,
+      });
+    }
+    return items;
+  }
+
+  buildFilesZip(user: AuthenticatedUser, fileIds: string[]): { filename: string; buffer: Buffer; count: number } {
+    const uniqueIds = [...new Set(fileIds)].slice(0, 100);
+    if (!uniqueIds.length) throw new BadRequestException('Select at least one file to download');
+    const maxTotalBytes = 150 * 1024 * 1024;
+    let totalBytes = 0;
+    const entries: ZipEntryInput[] = [];
+
+    for (const id of uniqueIds) {
+      const file = this.findReadableFile(user, id, 'DOWNLOAD');
+      if (file.isFolder) continue;
+      const diskPath = this.contentPath(file);
+      if (!existsSync(diskPath)) continue;
+      totalBytes += file.size || 0;
+      if (totalBytes > maxTotalBytes) {
+        throw new BadRequestException('Batch ZIP download is limited to 150 MB at once; select fewer files or download large videos individually');
+      }
+      const data = file.encrypted && this.userVault
+        ? this.userVault.readDecryptedBuffer(file.ownerId, diskPath)
+        : readFileSync(diskPath);
+      entries.push({ name: file.name, data, modifiedAt: new Date(file.modifiedAt) });
+    }
+    if (!entries.length) throw new NotFoundException('No downloadable files found in selection');
+    this.audit('file.zip_downloaded', user.id, '*', `count=${entries.length};bytes=${totalBytes}`);
+    return {
+      filename: `MyNAS-Files-${new Date().toISOString().slice(0, 10)}.zip`,
+      buffer: buildZipBuffer(entries),
+      count: entries.length,
+    };
+  }
+
+  buildFolderZip(user: AuthenticatedUser, folderId: string): { filename: string; buffer: Buffer; count: number } {
+    const allFiles = this.readFiles();
+    const folder = allFiles.find((f) => f.id === folderId && f.isFolder);
+    if (!folder || !this.canRead(user, folder, 'DOWNLOAD')) {
+      throw new ForbiddenException('You do not have download access to this folder');
+    }
+    const maxTotalBytes = 150 * 1024 * 1024;
+    let totalBytes = 0;
+    const entries: ZipEntryInput[] = [];
+
+    const walk = (parentId: string, prefix: string) => {
+      for (const item of allFiles.filter((f) => f.parentId === parentId && this.canRead(user, f, 'DOWNLOAD'))) {
+        if (item.isFolder) {
+          walk(item.id, prefix ? `${prefix}/${item.name}` : item.name);
+        } else {
+          const diskPath = this.contentPath(item);
+          if (!existsSync(diskPath)) continue;
+          totalBytes += item.size || 0;
+          if (totalBytes > maxTotalBytes) {
+            throw new BadRequestException('Folder ZIP download exceeds 150 MB; download large files individually');
+          }
+          const data = item.encrypted && this.userVault
+            ? this.userVault.readDecryptedBuffer(item.ownerId, diskPath)
+            : readFileSync(diskPath);
+          entries.push({
+            name: prefix ? `${prefix}/${item.name}` : item.name,
+            data,
+            modifiedAt: new Date(item.modifiedAt),
+          });
+        }
+      }
+    };
+    walk(folder.id, '');
+    if (!entries.length) throw new BadRequestException('This folder has no downloadable files yet');
+    this.audit('folder.zip_downloaded', user.id, folder.id, `count=${entries.length};bytes=${totalBytes}`);
+    const safeZipName = sanitizePortableName(folder.name) || 'MyNAS-Folder';
+    return {
+      filename: `${safeZipName}.zip`,
+      buffer: buildZipBuffer(entries),
+      count: entries.length,
+    };
+  }
+
+  buildUserDataExportZip(user: AuthenticatedUser): { filename: string; buffer: Buffer; fileCount: number } {
+    const allFiles = this.readFiles();
+    const ownedFiles = allFiles.filter((f) => !f.isFolder && f.ownerId === user.id);
+    const foldersById = new Map(allFiles.filter((f) => f.isFolder && f.ownerId === user.id).map((f) => [f.id, f]));
+    const maxTotalBytes = 200 * 1024 * 1024;
+    let totalBytes = 0;
+    const entries: ZipEntryInput[] = [];
+    const manifestItems: Array<{ id: string; name: string; path: string; size: number; sha256?: string; modifiedAt: string; includedInZip: boolean }> = [];
+
+    const folderPathOf = (parentId?: string) => {
+      const segs: string[] = [];
+      let cur = parentId;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const f = foldersById.get(cur);
+        if (!f) break;
+        segs.unshift(f.name);
+        cur = f.parentId;
+      }
+      return segs.join('/');
+    };
+
+    for (const file of ownedFiles) {
+      const diskPath = this.contentPath(file);
+      const dirPrefix = folderPathOf(file.parentId);
+      const archivePath = dirPrefix ? `files/${dirPrefix}/${file.name}` : `files/${file.name}`;
+      let included = false;
+      if (existsSync(diskPath) && totalBytes + (file.size || 0) <= maxTotalBytes) {
+        const data = file.encrypted && this.userVault
+          ? this.userVault.readDecryptedBuffer(file.ownerId, diskPath)
+          : readFileSync(diskPath);
+        entries.push({ name: archivePath, data, modifiedAt: new Date(file.modifiedAt) });
+        totalBytes += data.length;
+        included = true;
+      }
+      manifestItems.push({
+        id: file.id,
+        name: file.name,
+        path: archivePath,
+        size: file.size,
+        sha256: file.sha256,
+        modifiedAt: file.modifiedAt,
+        includedInZip: included,
+      });
+    }
+
+    // Include portable contacts vCard if the user has backed up contacts
+    let contactsIncluded = 0;
+    if (this.contactsService && user.role !== Role.TEMPORARY_USER) {
+      try {
+        const exported = this.contactsService.exportVcf(user);
+        entries.push({ name: `contacts/${exported.filename}`, data: Buffer.from(exported.vcf, 'utf8') });
+        contactsIncluded = exported.count;
+      } catch {
+        // No contacts backed up yet
+      }
+    }
+
+    const manifest = {
+      product: 'MyNAS Private Cloud — Vendor-Free Personal Data Takeout',
+      exportedAt: new Date().toISOString(),
+      owner: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
+      totalOwnedFiles: ownedFiles.length,
+      includedInZipFiles: manifestItems.filter((i) => i.includedInZip).length,
+      contactsIncluded,
+      note: 'For libraries above 200 MB, unplug your MyNAS HDD and open OPEN_MY_FILES_OFFLINE.html on any Windows/Mac/Linux computer for full-speed direct access.',
+      items: manifestItems,
+    };
+    entries.unshift({ name: 'MYNAS_EXPORT_MANIFEST.json', data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8') });
+    this.audit('user.data_exported', user.id, '*', `files=${manifest.includedInZipFiles}/${ownedFiles.length};contacts=${contactsIncluded}`);
+    return {
+      filename: `MyNAS-Export-${user.username}-${new Date().toISOString().slice(0, 10)}.zip`,
+      buffer: buildZipBuffer(entries),
+      fileCount: manifest.includedInZipFiles,
+    };
+  }
+
   private findReadableFile(user: AuthenticatedUser, id: string, requiredPermission: SharePermission) {
     const file = this.readFiles().find((item) => item.id === id);
     if (!file) throw new NotFoundException('File not found');
-    if (!this.canRead(user, file, requiredPermission)) {
+    const readable = this.canRead(user, file, requiredPermission)
+      || Boolean(this.familyAlbum?.canReadViaFamilyAlbum(user, file.id));
+    if (!readable) {
       this.audit('file.access_denied', user.id, file.id, file.name);
       throw new ForbiddenException('You do not have access to this file');
     }

@@ -147,6 +147,8 @@ __decorate([
 class CreateBackupJobDto {
     name;
     retentionCount;
+    scheduleIntervalHours;
+    incremental;
 }
 __decorate([
     (0, class_validator_1.IsString)(),
@@ -161,6 +163,18 @@ __decorate([
     (0, class_validator_1.Min)(1),
     __metadata("design:type", Number)
 ], CreateBackupJobDto.prototype, "retentionCount", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(1),
+    __metadata("design:type", Number)
+], CreateBackupJobDto.prototype, "scheduleIntervalHours", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], CreateBackupJobDto.prototype, "incremental", void 0);
 class UpdateRemoteAccessDto {
     enabled;
     endpoint;
@@ -255,6 +269,15 @@ __decorate([
     (0, class_transformer_1.Type)(() => CheckExistingItemDto),
     __metadata("design:type", Array)
 ], CheckExistingDto.prototype, "items", void 0);
+class DownloadZipDto {
+    fileIds;
+}
+__decorate([
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayMaxSize)(100),
+    (0, class_validator_1.IsUUID)('4', { each: true }),
+    __metadata("design:type", Array)
+], DownloadZipDto.prototype, "fileIds", void 0);
 let NasController = class NasController {
     nasService;
     authService;
@@ -299,7 +322,7 @@ let NasController = class NasController {
         return this.nasService.reconcileStorage(this.user(request));
     }
     createBackupJob(request, body) {
-        return this.nasService.createBackupJob(this.user(request), body.name, body.retentionCount);
+        return this.nasService.createBackupJob(this.user(request), body.name, body.retentionCount, body.scheduleIntervalHours, body.incremental ?? true);
     }
     backupJobs(request) {
         return this.nasService.listBackupJobs(this.user(request));
@@ -327,6 +350,18 @@ let NasController = class NasController {
     }
     cleanupDuplicates(request) {
         return this.nasService.cleanupDuplicates(this.user(request));
+    }
+    downloadFilesZip(request, body, response) {
+        const out = this.nasService.buildFilesZip(this.user(request), body.fileIds);
+        response.setHeader('Content-Type', 'application/zip');
+        response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+        response.send(out.buffer);
+    }
+    exportMyData(request, response) {
+        const out = this.nasService.buildUserDataExportZip(this.user(request));
+        response.setHeader('Content-Type', 'application/zip');
+        response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+        response.send(out.buffer);
     }
     listUserShares(request) {
         return this.nasService.listUserShares(this.user(request));
@@ -360,8 +395,10 @@ let NasController = class NasController {
     mediaStatus(request, id) {
         return this.nasService.mediaStatus(this.user(request), id);
     }
-    thumbnail(request, id) {
-        return new common_1.StreamableFile(this.nasService.thumbnail(this.user(request), id), { type: 'image/jpeg' });
+    thumbnail(request, id, response) {
+        const thumb = this.nasService.thumbnail(this.user(request), id);
+        response.setHeader('Cache-Control', thumb.immutable ? 'private, max-age=86400, immutable' : 'private, max-age=60');
+        return new common_1.StreamableFile(thumb.stream, { type: thumb.mimeType });
     }
     async createStreamTicket(request, id) {
         const actor = this.user(request);
@@ -388,6 +425,12 @@ let NasController = class NasController {
     }
     folderChildren(request, id) {
         return this.nasService.listFolderChildren(this.user(request), id);
+    }
+    downloadFolderZip(request, id, response) {
+        const out = this.nasService.buildFolderZip(this.user(request), id);
+        response.setHeader('Content-Type', 'application/zip');
+        response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+        response.send(out.buffer);
     }
     listFolderPermissions(request, id) {
         return this.nasService.listFolderPermissions(this.user(request), id);
@@ -446,9 +489,18 @@ let NasController = class NasController {
     async previewFile(request, response, id, ticket) {
         const actor = await this.resolveMediaUser(request, id, ticket);
         const { file, mimeType, stream } = this.nasService.previewFile(actor, id);
-        response.setHeader('Content-Type', mimeType);
-        response.setHeader('Content-Disposition', `inline; filename="${file.name.replace(/"/g, '')}"`);
+        const lowerName = file.name.toLowerCase();
+        const isActiveMarkup = mimeType.includes('svg') || mimeType.includes('html') || lowerName.endsWith('.svg') || lowerName.endsWith('.html') || lowerName.endsWith('.htm');
         response.setHeader('X-Content-Type-Options', 'nosniff');
+        if (isActiveMarkup) {
+            response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            response.setHeader('Content-Disposition', `attachment; filename="${file.name.replace(/"/g, '')}"`);
+            response.setHeader('Content-Security-Policy', 'sandbox');
+        }
+        else {
+            response.setHeader('Content-Type', mimeType);
+            response.setHeader('Content-Disposition', `inline; filename="${file.name.replace(/"/g, '')}"`);
+        }
         stream.pipe(response);
     }
     async mediaStream(request, response, id, ticket, quality) {
@@ -688,6 +740,25 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], NasController.prototype, "cleanupDuplicates", null);
 __decorate([
+    (0, common_1.Post)('files/download-zip'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, DownloadZipDto, Object]),
+    __metadata("design:returntype", void 0)
+], NasController.prototype, "downloadFilesZip", null);
+__decorate([
+    (0, common_1.Get)('export/my-data'),
+    (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", void 0)
+], NasController.prototype, "exportMyData", null);
+__decorate([
     (0, common_1.Get)('shares'),
     __param(0, (0, common_1.Req)()),
     __metadata("design:type", Function),
@@ -773,8 +844,9 @@ __decorate([
     (0, common_1.Get)('files/:id/thumbnail'),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Param)('id')),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:paramtypes", [Object, String, Object]),
     __metadata("design:returntype", void 0)
 ], NasController.prototype, "thumbnail", null);
 __decorate([
@@ -816,6 +888,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], NasController.prototype, "folderChildren", null);
+__decorate([
+    (0, common_1.Get)('folders/:id/download-zip'),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Param)('id')),
+    __param(2, (0, common_1.Res)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, Object]),
+    __metadata("design:returntype", void 0)
+], NasController.prototype, "downloadFolderZip", null);
 __decorate([
     (0, common_1.Get)('folders/:id/permissions'),
     __param(0, (0, common_1.Req)()),

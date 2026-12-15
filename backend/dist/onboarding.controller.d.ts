@@ -17,6 +17,8 @@ export declare class OnboardingController {
         needsSetup: boolean;
         deviceCode: string;
         applianceName: string;
+        setupHotspotSsid: string;
+        mdnsUrl: string;
         claimCodeRequired: boolean;
         lanUrl: string;
         remoteUrl: string;
@@ -24,10 +26,15 @@ export declare class OnboardingController {
     };
     claim(body: ClaimApplianceDto, request: Request): Promise<{
         accessToken: string;
+        refreshToken: string;
+        expiresAt: string;
         user: import("./auth.types").AuthenticatedUser;
+        deviceId: string;
+        isNewDevice: boolean;
         claimed: boolean;
         deviceCode: string;
         applianceName: string;
+        initialRecoveryCodes: string[];
     }>;
     qrInfo(request: Request): {
         deepLink: string;
@@ -36,6 +43,8 @@ export declare class OnboardingController {
         version: number;
         deviceCode: string;
         applianceName: string;
+        setupHotspotSsid: string;
+        mdnsUrl: string;
         lanUrl: string;
         remoteUrl: string;
     };

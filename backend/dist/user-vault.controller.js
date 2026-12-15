@@ -65,6 +65,50 @@ __decorate([
     (0, class_validator_1.MaxLength)(512),
     __metadata("design:type", String)
 ], ChangeVaultPasswordDto.prototype, "newVaultPassword", void 0);
+class IdsPinDto {
+    pin;
+    currentPin;
+}
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^\d{4,6}$/),
+    __metadata("design:type", String)
+], IdsPinDto.prototype, "pin", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^\d{4,6}$/),
+    __metadata("design:type", String)
+], IdsPinDto.prototype, "currentPin", void 0);
+class ResetIdsPinDto {
+    newPin;
+    accountPassword;
+    otpChallengeId;
+    otpCode;
+}
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^\d{4,6}$/),
+    __metadata("design:type", String)
+], ResetIdsPinDto.prototype, "newPin", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MinLength)(1),
+    (0, class_validator_1.MaxLength)(512),
+    __metadata("design:type", String)
+], ResetIdsPinDto.prototype, "accountPassword", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsUUID)('4'),
+    __metadata("design:type", String)
+], ResetIdsPinDto.prototype, "otpChallengeId", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.Matches)(/^\d{6}$/),
+    __metadata("design:type", String)
+], ResetIdsPinDto.prototype, "otpCode", void 0);
 let UserVaultController = class UserVaultController {
     userVault;
     nasService;
@@ -80,6 +124,24 @@ let UserVaultController = class UserVaultController {
         return {
             ...this.userVault.getPublicStatus(actor.id, actor.username),
             ...counts,
+        };
+    }
+    recoveryInfo(request) {
+        const actor = this.user(request);
+        const pub = this.userVault.getPublicStatus(actor.id, actor.username);
+        return {
+            username: actor.username,
+            vaultConfigured: pub.initialized,
+            vaultEnabled: pub.enabled,
+            encryptionType: 'Server-side per-user AES-256-GCM at-rest vault (NOT client-side end-to-end encryption)',
+            visibleMetadataNote: 'Folder structure, file names, MIME types, sizes, and thumbnails remain visible to the local NAS service for gallery previews and search.',
+            vendorKeyAccess: 'None — the company has zero master decryption key and cannot access your files or vault password.',
+            offlineRecoveryInstructions: [
+                '1. Connect the external HDD/SSD to any Windows, Mac, or Linux computer.',
+                '2. Open OPEN_MY_FILES_OFFLINE.html in the root of your drive using any modern browser (works 100% offline).',
+                '3. Select your personal folder and enter your personal Vault Password to decrypt .mynasenc files locally in the browser.',
+                '4. Store a written copy of your Vault Password and Account Recovery Codes in a safe physical location separate from the NAS.',
+            ],
         };
     }
     enable(body, request) {
@@ -109,7 +171,9 @@ let UserVaultController = class UserVaultController {
     async changePassword(body, request) {
         const actor = this.user(request);
         if (!body.currentVaultPassword && body.accountPassword) {
-            await this.authService.login(actor.username, body.accountPassword, request.ip ?? 'vault-change');
+            const ok = await this.authService.verifyUserPassword(actor.id, body.accountPassword, request.ip ?? 'vault-change', 'vault-password-change');
+            if (!ok)
+                throw new common_1.UnauthorizedException('Account password is incorrect');
         }
         this.userVault.changeVaultPassword(actor.id, actor.username, body.newVaultPassword, body.currentVaultPassword);
         return {
@@ -139,6 +203,41 @@ let UserVaultController = class UserVaultController {
             },
         };
     }
+    pinStatus(request) {
+        return this.userVault.getIdsPinStatus(this.user(request).id);
+    }
+    setPin(body, request) {
+        return this.userVault.setIdsPin(this.user(request).id, body.pin, body.currentPin);
+    }
+    verifyPin(body, request) {
+        const valid = this.userVault.verifyIdsPin(this.user(request).id, body.pin);
+        if (!valid)
+            throw new common_1.UnauthorizedException('Incorrect Private IDs Vault PIN');
+        return { unlocked: true };
+    }
+    requestPinResetOtp(request) {
+        const actor = this.user(request);
+        return this.authService.requestOtp(actor.username, 'PIN_RESET', request.ip ?? 'unknown');
+    }
+    async resetPin(body, request) {
+        const actor = this.user(request);
+        const ip = request.ip ?? 'unknown';
+        let verified = false;
+        if (body.accountPassword) {
+            verified = await this.authService.verifyUserPassword(actor.id, body.accountPassword, ip, 'ids-pin-reset');
+            if (!verified)
+                throw new common_1.UnauthorizedException('Account password is incorrect');
+        }
+        else if (body.otpChallengeId && body.otpCode) {
+            verified = this.authService.verifyPinResetOtp(actor.id, body.otpChallengeId, body.otpCode, ip);
+        }
+        else {
+            throw new common_1.BadRequestException('Provide either your MyNAS account password or a 6-digit OTP to reset your Vault PIN');
+        }
+        if (!verified)
+            throw new common_1.UnauthorizedException('Verification failed');
+        return { ...this.userVault.setIdsPin(actor.id, body.newPin, undefined, true), reset: true };
+    }
     user(request) {
         if (!request.user)
             throw new common_1.UnauthorizedException('Session is invalid');
@@ -153,6 +252,13 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], UserVaultController.prototype, "status", null);
+__decorate([
+    (0, common_1.Get)('recovery-info'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], UserVaultController.prototype, "recoveryInfo", null);
 __decorate([
     (0, common_1.Post)('enable'),
     __param(0, (0, common_1.Body)()),
@@ -195,6 +301,48 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], UserVaultController.prototype, "decryptExisting", null);
+__decorate([
+    (0, common_1.Get)('pin/status'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], UserVaultController.prototype, "pinStatus", null);
+__decorate([
+    (0, common_1.Post)('pin/set'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [IdsPinDto, Object]),
+    __metadata("design:returntype", void 0)
+], UserVaultController.prototype, "setPin", null);
+__decorate([
+    (0, common_1.Post)('pin/verify'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [IdsPinDto, Object]),
+    __metadata("design:returntype", void 0)
+], UserVaultController.prototype, "verifyPin", null);
+__decorate([
+    (0, common_1.Post)('pin/reset-otp'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], UserVaultController.prototype, "requestPinResetOtp", null);
+__decorate([
+    (0, common_1.Post)('pin/reset'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [ResetIdsPinDto, Object]),
+    __metadata("design:returntype", Promise)
+], UserVaultController.prototype, "resetPin", null);
 exports.UserVaultController = UserVaultController = __decorate([
     (0, common_1.Controller)('vault'),
     (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER, auth_types_1.Role.TEMPORARY_USER),

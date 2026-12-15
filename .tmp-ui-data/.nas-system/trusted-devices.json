@@ -1,0 +1,24 @@
+[
+  {
+    "id": "100da690cd57b9baf07d01f0",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "username": "ui-admin",
+    "deviceName": "Windows PC · Edge",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "lastIpAddress": "::ffff:127.0.0.1",
+    "trusted": false,
+    "firstSeenAt": "2026-12-15T13:59:29.156Z",
+    "lastSeenAt": "2026-12-15T13:59:29.156Z"
+  },
+  {
+    "id": "a8efb855334d41bd3743247c",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "username": "ui-admin",
+    "deviceName": "Windows PC · Client",
+    "userAgent": "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-IN) WindowsPowerShell/5.1.26100.9711",
+    "lastIpAddress": "::ffff:127.0.0.1",
+    "trusted": true,
+    "firstSeenAt": "2026-12-15T12:21:13.558Z",
+    "lastSeenAt": "2026-12-15T14:07:47.520Z"
+  }
+]

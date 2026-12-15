@@ -1,0 +1,1 @@
+mynas ALL=(root) NOPASSWD: /usr/local/lib/mynas/mynas-wifi-helper status, /usr/local/lib/mynas/mynas-wifi-helper scan, /usr/local/lib/mynas/mynas-wifi-helper saved, /usr/local/lib/mynas/mynas-wifi-helper connect *, /usr/local/lib/mynas/mynas-wifi-helper forget *, /usr/local/lib/mynas/mynas-wifi-helper start-hotspot *, /usr/local/lib/mynas/mynas-wifi-helper stop-hotspot

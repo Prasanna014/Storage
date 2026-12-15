@@ -21,6 +21,9 @@ const PROTECTED_DATA_PREFIXES = [
     '/api/shares',
     '/api/family-shares',
     '/api/public/shares',
+    '/api/contacts',
+    '/api/family-album',
+    '/api/export',
 ];
 let DriveLockGuard = class DriveLockGuard {
     driveLock;

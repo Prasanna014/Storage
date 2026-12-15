@@ -40,6 +40,8 @@ declare class CreateUploadDto {
 declare class CreateBackupJobDto {
     name: string;
     retentionCount?: number;
+    scheduleIntervalHours?: number;
+    incremental?: boolean;
 }
 declare class UpdateRemoteAccessDto {
     enabled: boolean;
@@ -62,6 +64,9 @@ declare class CheckExistingItemDto {
 declare class CheckExistingDto {
     parentId?: string;
     items: CheckExistingItemDto[];
+}
+declare class DownloadZipDto {
+    fileIds: string[];
 }
 type AuthenticatedRequest = Request & {
     user?: AuthenticatedUser;
@@ -254,14 +259,19 @@ export declare class NasController {
     backupJobs(request: AuthenticatedRequest): import("./nas.service").BackupJob[];
     runBackupJob(request: AuthenticatedRequest, id: string): Promise<{
         snapshotPath: string;
+        reusedUnchangedFiles: number;
+        copiedFiles: number;
         id: string;
         name: string;
         retentionCount: number;
+        scheduleIntervalHours?: number;
+        incremental?: boolean;
         createdAt: string;
         createdBy: string;
         lastRunAt?: string;
         lastResult?: "completed" | "failed";
         lastSnapshotId?: string;
+        lastIncrementalReused?: number;
         lastError?: string;
     }>;
     verifyBackup(request: AuthenticatedRequest, id: string, snapshotId: string): Promise<{
@@ -336,6 +346,8 @@ export declare class NasController {
         movedToTrashCount: number;
         reclaimedBytes: number;
     };
+    downloadFilesZip(request: AuthenticatedRequest, body: DownloadZipDto, response: Response): void;
+    exportMyData(request: AuthenticatedRequest, response: Response): void;
     listUserShares(request: AuthenticatedRequest): {
         fileName: string;
         fileType: "image" | "video" | "document" | "audio" | "archive" | "other";
@@ -406,7 +418,7 @@ export declare class NasController {
         error: string | undefined;
         updatedAt: string;
     };
-    thumbnail(request: AuthenticatedRequest, id: string): StreamableFile;
+    thumbnail(request: AuthenticatedRequest, id: string, response: Response): StreamableFile;
     createStreamTicket(request: AuthenticatedRequest, id: string): Promise<{
         transcodeReady: boolean;
         streamUrl: string;
@@ -436,6 +448,7 @@ export declare class NasController {
         encrypted?: boolean;
     }[];
     folderChildren(request: AuthenticatedRequest, id: string): NasFile[];
+    downloadFolderZip(request: AuthenticatedRequest, id: string, response: Response): void;
     listFolderPermissions(request: AuthenticatedRequest, id: string): import("./nas.service").FolderPermission[];
     grantFolderPermission(request: AuthenticatedRequest, id: string, body: FolderPermissionDto): import("./nas.service").FolderPermission;
     revokeFolderPermission(request: AuthenticatedRequest, id: string, userId: string): void;

@@ -26,6 +26,7 @@ let DriveLockService = class DriveLockService {
     unlockedInMemory = true;
     unlockedAt = null;
     unlockedBy = null;
+    unlockAttempts = new Map();
     constructor(authService) {
         this.authService = authService;
         (0, fs_1.mkdirSync)(this.systemRoot, { recursive: true, mode: 0o700 });
@@ -116,11 +117,18 @@ let DriveLockService = class DriveLockService {
         if (!candidate) {
             throw new common_1.BadRequestException('Enter the storage drive password to unlock');
         }
+        const attemptState = this.unlockAttempts.get(actor.id);
+        if (attemptState && attemptState.resetAt > Date.now() && attemptState.count >= 5) {
+            throw new common_1.HttpException('Too many failed drive unlock attempts. Wait 15 minutes or reset with your Admin account password.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+        }
         const valid = await argon2.verify(record.passwordHash, candidate);
         if (!valid) {
-            this.audit('drive_lock.unlock_failed', actor.id, record.driveLabel, 'denied');
+            const nextCount = attemptState && attemptState.resetAt > Date.now() ? attemptState.count + 1 : 1;
+            this.unlockAttempts.set(actor.id, { count: nextCount, resetAt: Date.now() + 15 * 60_000 });
+            this.audit('drive_lock.unlock_failed', actor.id, record.driveLabel, `denied;attempts=${nextCount}`);
             throw new common_1.UnauthorizedException('Incorrect storage drive password');
         }
+        this.unlockAttempts.delete(actor.id);
         const now = new Date().toISOString();
         if (input.savePassword && input.password) {
             record.savedCredential = this.encrypt(input.password, actor.id);
@@ -167,13 +175,7 @@ let DriveLockService = class DriveLockService {
             authorized = await argon2.verify(record.passwordHash, input.currentDrivePassword);
         }
         if (!authorized && input.adminAccountPassword) {
-            try {
-                await this.authService.login(actor.username, input.adminAccountPassword, 'drive-lock-reset');
-                authorized = true;
-            }
-            catch {
-                authorized = false;
-            }
+            authorized = await this.authService.verifyUserPassword(actor.id, input.adminAccountPassword, 'drive-lock-reset', 'drive-lock-reset');
         }
         if (!authorized) {
             this.audit('drive_lock.password_reset_failed', actor.id, record.driveLabel, 'denied');
@@ -209,13 +211,7 @@ let DriveLockService = class DriveLockService {
             authorized = await argon2.verify(record.passwordHash, input.currentDrivePassword);
         }
         if (!authorized && input.adminAccountPassword) {
-            try {
-                await this.authService.login(actor.username, input.adminAccountPassword, 'drive-lock-disable');
-                authorized = true;
-            }
-            catch {
-                authorized = false;
-            }
+            authorized = await this.authService.verifyUserPassword(actor.id, input.adminAccountPassword, 'drive-lock-disable', 'drive-lock-disable');
         }
         if (!authorized) {
             throw new common_1.UnauthorizedException('Verify current drive password or Administrator password to disable drive lock');
@@ -255,7 +251,13 @@ let DriveLockService = class DriveLockService {
             if (buf.length === 32)
                 return buf;
         }
-        const fallback = process.env.JWT_SECRET ?? 'mynas-dev-drive-vault-key';
+        const fallback = process.env.JWT_SECRET?.trim();
+        if (!fallback) {
+            if (process.env.NODE_ENV === 'production') {
+                throw new common_1.ServiceUnavailableException('MYNAS_STORAGE_MASTER_KEY must be configured in production');
+            }
+            return (0, crypto_1.createHash)('sha256').update('mynas-drive-lock-v1:dev-only', 'utf8').digest();
+        }
         return (0, crypto_1.createHash)('sha256').update(`mynas-drive-lock-v1:${fallback}`, 'utf8').digest();
     }
     readRecord() {

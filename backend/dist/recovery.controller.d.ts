@@ -3,6 +3,8 @@ import { AuthenticatedUser } from './auth.types';
 import { RecoveryService } from './recovery.service';
 declare class RebuildMirrorDto {
     source?: 'hdd' | 'pi-local';
+    preview?: boolean;
+    confirmOverwriteNewer?: boolean;
 }
 type AuthenticatedRequest = Request & {
     user?: AuthenticatedUser;
@@ -70,6 +72,23 @@ export declare class RecoveryController {
         unindexedOnDisk: string[];
     };
     rebuild(request: AuthenticatedRequest, body: RebuildMirrorDto): {
+        preview: boolean;
+        sourceUsed: "hdd" | "pi-local";
+        bundleId: string;
+        bundleCreatedAt: string;
+        wouldOverwriteNewer: boolean;
+        newerLiveFileCount: number;
+        bundleCounts: {
+            users: number;
+            files: number;
+            folders: number;
+            trash: number;
+            shares: number;
+            familyShares: number;
+            quotas: number;
+        };
+        liveIndexedCount: number;
+    } | {
         sourceUsed: "hdd" | "pi-local";
         restoredFromBundleId: string;
         restoredUsers: number;

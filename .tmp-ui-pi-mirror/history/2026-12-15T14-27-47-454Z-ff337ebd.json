@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 2,
+  "bundleId": "ff337ebd-96be-40aa-b02f-0facda0beaf7",
+  "createdAt": "2026-12-15T14:27:47.454Z",
+  "applianceName": "MyNAS Home",
+  "artifactChecksums": {
+    "users": "7827835ef947a1a187e1b224ff090c74a7d1db48eb84404e502f78f07bef94ce",
+    "files": "2cccedc3ad6f9732a54d7ff8e343cdf5ce39230b40caa3502c8b24e4fbade158",
+    "trash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "favorites": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "shares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "familyShares": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "folderPermissions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "quotas": "3ea0b3af72fbbe4343d861978611d159125255f98c72253a6ca0d1a33f2f19a3",
+    "versions": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "userVaults": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "familyAlbum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "applianceConfig": "71e0dcfa4253f6983a5672a1f5ec31919718f25efa21f5d6d5078e7cd723116f",
+    "storageManifest": "04e01a8fd8d0c5ca2c2c575f8963d5e161d83528805e6b94673882060acea297"
+  },
+  "counts": {
+    "users": 2,
+    "files": 0,
+    "folders": 1,
+    "trash": 0,
+    "shares": 0,
+    "familyShares": 0,
+    "quotas": 2
+  },
+  "artifacts": {
+    "users": [
+      {
+        "id": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "username": "ui-admin",
+        "displayName": "ui-admin",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$cAor9zzlRMwCz8TGxeGHPw$UWwzbq0E9/uHTXaaBrvGVLeO5FB0l/fTeHwYjW0SVYg",
+        "role": "ADMIN",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdAt": "2026-12-14T09:08:06.573Z",
+        "sessionVersion": 0
+      },
+      {
+        "id": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+        "username": "test01",
+        "displayName": "Testinguser",
+        "passwordHash": "$argon2id$v=19$m=65536,t=3,p=4$dfWtIDPJaxdrPaWTA6oHaA$CIqjFCLI84vw4XZSAZZgx2l7bEh7lFz95u2tHOnQVL0",
+        "role": "FAMILY_USER",
+        "enabled": true,
+        "passwordSetupRequired": false,
+        "createdByUserId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "createdByUsername": "ui-admin",
+        "permissions": {
+          "canCreateTempUsers": true,
+          "canManageOwnTempUsers": true,
+          "canCreateShares": true
+        },
+        "createdAt": "2026-12-14T11:18:28.720Z",
+        "sessionVersion": 1
+      }
+    ],
+    "files": [
+      {
+        "id": "108888e8-d45c-4930-b56f-28d5bdb7e32e",
+        "name": "Important IDs",
+        "size": 0,
+        "type": "other",
+        "modifiedAt": "2026-12-15T11:54:07.231Z",
+        "owner": "ui-admin",
+        "ownerId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "relativePath": "ui-admin/Important IDs",
+        "shared": false,
+        "isFolder": true
+      }
+    ],
+    "trash": [],
+    "favorites": [],
+    "shares": [],
+    "familyShares": [],
+    "folderPermissions": [],
+    "quotas": [
+      {
+        "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "limitBytes": 255576242176,
+        "allocatedBy": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "updatedAt": "2026-12-14T12:05:45.283Z"
+      },
+      {
+        "userId": "d3b0b237-a418-4b7b-a69f-5240a88ec4fc",
+        "limitBytes": 255576242176,
+        "allocatedBy": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+        "updatedAt": "2026-12-14T12:05:45.283Z"
+      }
+    ],
+    "versions": [],
+    "userVaults": [],
+    "familyAlbum": [],
+    "applianceConfig": {
+      "schemaVersion": 1,
+      "deviceCode": "mynas-7ce7",
+      "applianceName": "MyNAS Home",
+      "claimed": true,
+      "createdAt": "2026-12-14T10:21:59.868Z"
+    },
+    "storageManifest": {
+      "schemaVersion": 1,
+      "storageId": "23cb7ac8-ef3a-4243-af76-89c6a37c8fe2",
+      "rootBasename": ".tmp-ui-data",
+      "filesystem": {
+        "device": "1794800302",
+        "uuid": null
+      },
+      "registeredAt": "2026-12-14T09:08:06.304Z",
+      "lastSeenAt": "2026-12-15T14:07:32.454Z"
+    }
+  },
+  "bundleSha256": "2ea356e219c7d08a618dbc369cc08f552ad882e3b43fa54e6182800c6d0312ca"
+}

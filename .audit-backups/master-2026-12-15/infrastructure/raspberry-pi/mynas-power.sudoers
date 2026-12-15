@@ -1,0 +1,1 @@
+mynas ALL=(root) NOPASSWD: /usr/local/lib/mynas/mynas-power-helper shutdown, /usr/local/lib/mynas/mynas-power-helper reboot, /usr/local/lib/mynas/mynas-power-helper unmount /mnt/*

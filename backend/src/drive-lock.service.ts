@@ -1,8 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   OnModuleInit,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import * as argon2 from 'argon2';
@@ -41,6 +44,7 @@ export class DriveLockService implements OnModuleInit {
   private unlockedInMemory = true;
   private unlockedAt: string | null = null;
   private unlockedBy: string | null = null;
+  private readonly unlockAttempts = new Map<string, { count: number; resetAt: number }>();
 
   constructor(private readonly authService: AuthService) {
     mkdirSync(this.systemRoot, { recursive: true, mode: 0o700 });
@@ -144,11 +148,19 @@ export class DriveLockService implements OnModuleInit {
       throw new BadRequestException('Enter the storage drive password to unlock');
     }
 
+    const attemptState = this.unlockAttempts.get(actor.id);
+    if (attemptState && attemptState.resetAt > Date.now() && attemptState.count >= 5) {
+      throw new HttpException('Too many failed drive unlock attempts. Wait 15 minutes or reset with your Admin account password.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     const valid = await argon2.verify(record.passwordHash, candidate);
     if (!valid) {
-      this.audit('drive_lock.unlock_failed', actor.id, record.driveLabel, 'denied');
+      const nextCount = attemptState && attemptState.resetAt > Date.now() ? attemptState.count + 1 : 1;
+      this.unlockAttempts.set(actor.id, { count: nextCount, resetAt: Date.now() + 15 * 60_000 });
+      this.audit('drive_lock.unlock_failed', actor.id, record.driveLabel, `denied;attempts=${nextCount}`);
       throw new UnauthorizedException('Incorrect storage drive password');
     }
+    this.unlockAttempts.delete(actor.id);
 
     const now = new Date().toISOString();
     if (input.savePassword && input.password) {
@@ -209,13 +221,8 @@ export class DriveLockService implements OnModuleInit {
       authorized = await argon2.verify(record.passwordHash, input.currentDrivePassword);
     }
     if (!authorized && input.adminAccountPassword) {
-      // Verify the administrator's own MyNAS account password to allow recovery reset
-      try {
-        await this.authService.login(actor.username, input.adminAccountPassword, 'drive-lock-reset');
-        authorized = true;
-      } catch {
-        authorized = false;
-      }
+      // Verify the administrator's own MyNAS account password without minting an extra session
+      authorized = await this.authService.verifyUserPassword(actor.id, input.adminAccountPassword, 'drive-lock-reset', 'drive-lock-reset');
     }
 
     if (!authorized) {
@@ -253,12 +260,7 @@ export class DriveLockService implements OnModuleInit {
       authorized = await argon2.verify(record.passwordHash, input.currentDrivePassword);
     }
     if (!authorized && input.adminAccountPassword) {
-      try {
-        await this.authService.login(actor.username, input.adminAccountPassword, 'drive-lock-disable');
-        authorized = true;
-      } catch {
-        authorized = false;
-      }
+      authorized = await this.authService.verifyUserPassword(actor.id, input.adminAccountPassword, 'drive-lock-disable', 'drive-lock-disable');
     }
     if (!authorized) {
       throw new UnauthorizedException('Verify current drive password or Administrator password to disable drive lock');
@@ -301,8 +303,13 @@ export class DriveLockService implements OnModuleInit {
       const buf = Buffer.from(master, 'base64');
       if (buf.length === 32) return buf;
     }
-    // Derive deterministic 32-byte key from JWT_SECRET for local dev testing when dedicated master key is unset
-    const fallback = process.env.JWT_SECRET ?? 'mynas-dev-drive-vault-key';
+    const fallback = process.env.JWT_SECRET?.trim();
+    if (!fallback) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new ServiceUnavailableException('MYNAS_STORAGE_MASTER_KEY must be configured in production');
+      }
+      return createHash('sha256').update('mynas-drive-lock-v1:dev-only', 'utf8').digest();
+    }
     return createHash('sha256').update(`mynas-drive-lock-v1:${fallback}`, 'utf8').digest();
   }
 

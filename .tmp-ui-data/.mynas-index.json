@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "id": "108888e8-d45c-4930-b56f-28d5bdb7e32e",
+    "name": "Important IDs",
+    "size": 0,
+    "type": "other",
+    "modifiedAt": "2026-12-15T11:54:07.231Z",
+    "owner": "ui-admin",
+    "ownerId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "relativePath": "ui-admin/Important IDs",
+    "shared": false,
+    "isFolder": true
+  }
+]

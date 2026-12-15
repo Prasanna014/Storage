@@ -14,10 +14,23 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as DocumentPicker from 'expo-document-picker';
-import { HealthSummary, mynasClient, NasFileItem, NasUser, StorageSummary } from './api/mynasClient';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import {
+  BackupReadiness,
+  FamilyAlbumItem,
+  GuardianDevice,
+  GuardianNotification,
+  GuardianOverview,
+  HealthSummary,
+  mynasClient,
+  NasFileItem,
+  NasUser,
+  StorageSummary,
+} from './api/mynasClient';
 import {
   BackupProgressState,
   BackupSettings,
@@ -28,8 +41,9 @@ import {
   runCameraBackup,
   saveBackupSettings,
 } from './services/autoBackupService';
+import { backupPhoneContactsToNas, restoreContactsToNewPhone } from './services/contactsBackupService';
 
-type Tab = 'home' | 'files' | 'photos' | 'backup' | 'account';
+type Tab = 'home' | 'files' | 'photos' | 'backup' | 'guardian' | 'account';
 
 function fmtBytes(n = 0) {
   if (n >= 1e12) return `${(n / 1e12).toFixed(2)} TB`;
@@ -39,18 +53,48 @@ function fmtBytes(n = 0) {
   return `${n} B`;
 }
 
-function parsePairingQr(raw: string): { remoteUrl?: string; lanUrl?: string; deviceCode?: string } | null {
+function fmtGalleryDay(dateIso: string) {
+  const d = new Date(dateIso);
+  if (Number.isNaN(d.getTime())) return 'Earlier';
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const itemStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - itemStart) / 86400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function parsePairingQr(raw: string): {
+  remoteUrl?: string;
+  lanUrl?: string;
+  deviceCode?: string;
+  claimCode?: string;
+  setupHotspotSsid?: string;
+  setupHotspotPassword?: string;
+} | null {
   try {
-    if (raw.startsWith('mynas://connect')) {
+    if (raw.startsWith('mynas://connect') || raw.startsWith('mynas://setup')) {
       const q = raw.split('?')[1] || '';
       const params = new URLSearchParams(q);
       return {
         deviceCode: params.get('device') || undefined,
         lanUrl: params.get('lan') || undefined,
         remoteUrl: params.get('remote') || undefined,
+        claimCode: params.get('claim') || undefined,
+        setupHotspotSsid: params.get('setupSsid') || undefined,
+        setupHotspotPassword: params.get('setupPass') || undefined,
       };
     }
-    const parsed = JSON.parse(raw) as { product?: string; remoteUrl?: string; lanUrl?: string; deviceCode?: string };
+    const parsed = JSON.parse(raw) as {
+      product?: string;
+      remoteUrl?: string;
+      lanUrl?: string;
+      deviceCode?: string;
+      claimCode?: string;
+      setupHotspotSsid?: string;
+      setupHotspotPassword?: string;
+    };
     if (parsed.product === 'MyNAS') return parsed;
   } catch {
     return null;
@@ -77,11 +121,20 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // App data & Free Up Space state
+  // App data, Dark Mode, Contacts, Family Album & Free Up Space state
+  const [darkMode, setDarkMode] = useState(false);
+  const [keepAwakeSync, setKeepAwakeSync] = useState(true);
   const [health, setHealth] = useState<HealthSummary | null>(null);
   const [storage, setStorage] = useState<StorageSummary | null>(null);
   const [files, setFiles] = useState<NasFileItem[]>([]);
+  const [familyAlbum, setFamilyAlbum] = useState<FamilyAlbumItem[]>([]);
+  const [readiness, setReadiness] = useState<BackupReadiness | null>(null);
+  const [guardianOverview, setGuardianOverview] = useState<GuardianOverview | null>(null);
+  const [guardianDevices, setGuardianDevices] = useState<GuardianDevice[]>([]);
+  const [guardianNotifs, setGuardianNotifs] = useState<GuardianNotification[]>([]);
+  const [contactsBusy, setContactsBusy] = useState(false);
   const [search, setSearch] = useState('');
+  const [homeGalleryFilter, setHomeGalleryFilter] = useState<'all' | 'photos' | 'videos' | 'family'>('all');
   const [lightboxPhoto, setLightboxPhoto] = useState<NasFileItem | null>(null);
   const [phoneFreeUp, setPhoneFreeUp] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
   const [nasCleanup, setNasCleanup] = useState<{ dupCount: number; dupBytes: number }>({ dupCount: 0, dupBytes: 0 });
@@ -89,6 +142,17 @@ export default function App() {
   const [drivePasswordInput, setDrivePasswordInput] = useState('');
   const [saveDrivePassword, setSaveDrivePassword] = useState(true);
   const [driveUnlockError, setDriveUnlockError] = useState('');
+
+  // Plug-and-Play Box Wi-Fi Provisioning & Admin Wi-Fi Switcher state
+  const [showWifiModal, setShowWifiModal] = useState(false);
+  const [wifiModalMode, setWifiModalMode] = useState<'setup' | 'admin'>('admin');
+  const [boxClaimCode, setBoxClaimCode] = useState('');
+  const [boxSetupSsid, setBoxSetupSsid] = useState('');
+  const [wifiNetworks, setWifiNetworks] = useState<Array<{ ssid: string; signal: number; security: string; inUse: boolean }>>([]);
+  const [targetWifiSsid, setTargetWifiSsid] = useState('');
+  const [targetWifiPass, setTargetWifiPass] = useState('');
+  const [wifiBusy, setWifiBusy] = useState(false);
+  const [wifiMsg, setWifiMsg] = useState('');
 
   const [backupSettings, setBackupSettings] = useState<BackupSettings>({
     enabled: false,
@@ -111,6 +175,8 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
+        const savedDark = await AsyncStorage.getItem('mynas_dark_mode');
+        if (savedDark === 'true') setDarkMode(true);
         const init = await mynasClient.init();
         const saved = await mynasClient.getSavedEndpoints();
         if (saved.remoteUrl) setRemoteUrl(saved.remoteUrl);
@@ -142,16 +208,28 @@ export default function App() {
       if (dl?.enabled && dl.locked) {
         return;
       }
-      const [h, s, f, suggestions, candidates] = await Promise.all([
+      const isGuest = user?.role === 'TEMPORARY_USER';
+      const isAdmin = user?.role === 'ADMIN';
+      const [h, s, f, suggestions, candidates, readyInfo, famItems, gdOv, gdDevs, gdNotifs] = await Promise.all([
         mynasClient.health(),
         mynasClient.storage(),
         mynasClient.listFiles(),
-        mynasClient.backupCleanupSuggestions().catch(() => null),
-        checkPhoneFreeUpCandidates().catch(() => ({ verified: [], totalReclaimableBytes: 0 })),
+        isGuest ? Promise.resolve(null) : mynasClient.backupCleanupSuggestions().catch(() => null),
+        isGuest ? Promise.resolve({ verified: [], totalReclaimableBytes: 0 }) : checkPhoneFreeUpCandidates().catch(() => ({ verified: [], totalReclaimableBytes: 0 })),
+        isGuest ? Promise.resolve(null) : mynasClient.backupReadiness().catch(() => null),
+        isGuest ? Promise.resolve([]) : mynasClient.familyAlbumList().catch(() => []),
+        isAdmin ? mynasClient.guardianOverview().catch(() => null) : Promise.resolve(null),
+        isAdmin ? mynasClient.guardianDevices().catch(() => []) : Promise.resolve([]),
+        isAdmin ? mynasClient.guardianNotifications().catch(() => []) : Promise.resolve([]),
       ]);
       setHealth(h);
       setStorage(s);
       setFiles(f);
+      setReadiness(readyInfo);
+      setFamilyAlbum(famItems);
+      setGuardianOverview(gdOv);
+      setGuardianDevices(gdDevs);
+      setGuardianNotifs(gdNotifs);
       setPhoneFreeUp({ count: candidates.verified.length, bytes: candidates.totalReclaimableBytes });
       if (suggestions) {
         setNasCleanup({ dupCount: suggestions.duplicateFileCount, dupBytes: suggestions.duplicateReclaimableBytes });
@@ -177,7 +255,55 @@ export default function App() {
     setShowQrScanner(false);
     if (parsed.remoteUrl) setRemoteUrl(parsed.remoteUrl);
     if (parsed.lanUrl) setLanUrl(parsed.lanUrl);
+    if (parsed.claimCode) setBoxClaimCode(parsed.claimCode);
+    if (parsed.setupHotspotSsid) setBoxSetupSsid(parsed.setupHotspotSsid);
+    if (parsed.setupHotspotSsid && parsed.claimCode) {
+      Alert.alert(
+        `New MyNAS Box (${parsed.deviceCode || 'MyNAS'})`,
+        `1. Join your box's private Wi-Fi "${parsed.setupHotspotSsid}"${parsed.setupHotspotPassword ? ` (password: ${parsed.setupHotspotPassword})` : ''} in phone Wi-Fi settings.\n2. Tap "Configure Box Wi-Fi" below to connect your box to Home Wi-Fi!`,
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Configure Box Wi-Fi', onPress: () => { setWifiModalMode('setup'); setWifiMsg(''); setShowWifiModal(true); } },
+        ],
+      );
+      return;
+    }
     Alert.alert('MyNAS Box Paired!', `Connected to ${parsed.deviceCode || 'MyNAS Home'}. Sign in with your family account.`);
+  }
+
+  async function handleScanBoxWifi() {
+    setWifiBusy(true);
+    setWifiMsg('Scanning nearby Wi-Fi networks...');
+    try {
+      const nets = wifiModalMode === 'setup'
+        ? await mynasClient.wifiSetupScanDirect('http://10.42.0.1:3000', boxClaimCode.trim() || undefined)
+        : await mynasClient.wifiScan();
+      setWifiNetworks(nets);
+      setWifiMsg(nets.length ? `Found ${nets.length} Wi-Fi network(s). Tap one to select.` : 'No networks returned — enter your Wi-Fi name manually.');
+    } catch (err) {
+      setWifiMsg(err instanceof Error ? err.message : 'Wi-Fi scan failed');
+    } finally {
+      setWifiBusy(false);
+    }
+  }
+
+  async function handleConnectBoxWifi() {
+    const ssid = targetWifiSsid.trim();
+    if (!ssid) { setWifiMsg('Select or type a Wi-Fi name first.'); return; }
+    setWifiBusy(true);
+    setWifiMsg(`Connecting MyNAS box to "${ssid}"...`);
+    try {
+      const out = wifiModalMode === 'setup'
+        ? await mynasClient.wifiSetupConnectDirect('http://10.42.0.1:3000', ssid, targetWifiPass, boxClaimCode.trim() || undefined)
+        : await mynasClient.wifiConnect(ssid, targetWifiPass);
+      setTargetWifiPass('');
+      setShowWifiModal(false);
+      Alert.alert('Box Connected to Wi-Fi!', out.message || `Your MyNAS box is now connecting to "${ssid}". Reconnect your phone to Home Wi-Fi.`);
+    } catch (err) {
+      setWifiMsg(err instanceof Error ? err.message : 'Wi-Fi connection failed');
+    } finally {
+      setWifiBusy(false);
+    }
   }
 
   async function handleFreeUpPhoneSpace() {
@@ -281,6 +407,67 @@ export default function App() {
     await saveBackupSettings(next);
   }
 
+  async function toggleDarkMode() {
+    const next = !darkMode;
+    setDarkMode(next);
+    await AsyncStorage.setItem('mynas_dark_mode', String(next));
+  }
+
+  async function handleRunTurboCameraBackup(retryFailed = false) {
+    if (keepAwakeSync) {
+      await activateKeepAwakeAsync('mynas-backup').catch(() => {});
+    }
+    try {
+      await runCameraBackup(setBackupState, retryFailed);
+      await refreshData();
+    } finally {
+      deactivateKeepAwake('mynas-backup');
+    }
+  }
+
+  async function handleBackupContacts() {
+    setContactsBusy(true);
+    try {
+      const res = await backupPhoneContactsToNas();
+      Alert.alert(
+        'Contacts Backed Up ✓',
+        `Saved ${res.totalContacts} recallable contact(s) privately to your Home MyNAS drive. You can restore them to any new iPhone or Android in 1 tap.`,
+      );
+      await refreshData();
+    } catch (err) {
+      Alert.alert('Contacts Backup', err instanceof Error ? err.message : 'Could not back up contacts');
+    } finally {
+      setContactsBusy(false);
+    }
+  }
+
+  async function handleRestoreContacts() {
+    Alert.alert(
+      'Restore Contacts to This Phone?',
+      'MyNAS will safely import your backed-up contacts into this phone’s native Contacts app while skipping duplicates already on this phone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore Contacts',
+          onPress: async () => {
+            setContactsBusy(true);
+            try {
+              const out = await restoreContactsToNewPhone();
+              Alert.alert(
+                'Contacts Restored ✓',
+                `Added ${out.restoredCount} contact(s) to this phone (${out.skippedExisting} already present were skipped).`,
+              );
+            } catch (err) {
+              Alert.alert('Contacts Restore', err instanceof Error ? err.message : 'Could not restore contacts');
+            } finally {
+              setContactsBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  }
+
   if (booting) {
     return (
       <SafeAreaView style={styles.center}>
@@ -307,6 +494,12 @@ export default function App() {
             <Text style={styles.sectionTitle}>60-Second Box Setup</Text>
             <TouchableOpacity style={styles.qrBtn} onPress={openQrScanner}>
               <Text style={styles.qrBtnTxt}>📷 Scan MyNAS Box QR Code</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => { setWifiModalMode('setup'); setWifiMsg(''); setShowWifiModal(true); }}
+            >
+              <Text style={styles.secondaryBtnTxt}>📶 Connect New Box to Home Wi-Fi (10.42.0.1)</Text>
             </TouchableOpacity>
             <Text style={styles.muted}>Or enter your endpoints manually:</Text>
 
@@ -357,6 +550,41 @@ export default function App() {
           </View>
         </ScrollView>
 
+        <Modal visible={showWifiModal} animationType="slide" transparent>
+          <SafeAreaView style={styles.lightboxRoot}>
+            <ScrollView contentContainerStyle={{ padding: 18 }}>
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>📶 Connect MyNAS Box to Home Wi-Fi</Text>
+                <Text style={styles.muted}>
+                  First join your box's private setup hotspot ({boxSetupSsid || 'MyNAS-Setup-XXXX'}) in phone Wi-Fi settings, then scan &amp; pick your Home Wi-Fi below.
+                </Text>
+                <Text style={styles.label}>Box Sticker Claim PIN</Text>
+                <TextInput style={styles.input} value={boxClaimCode} onChangeText={setBoxClaimCode} autoCapitalize="characters" placeholder="8-char PIN from box sticker" />
+                <TouchableOpacity style={styles.secondaryBtn} onPress={handleScanBoxWifi} disabled={wifiBusy}>
+                  <Text style={styles.secondaryBtnTxt}>{wifiBusy ? 'Scanning...' : '🔍 Scan Nearby Home Wi-Fi'}</Text>
+                </TouchableOpacity>
+                {wifiNetworks.map((n) => (
+                  <TouchableOpacity key={n.ssid} style={styles.fileRow} onPress={() => setTargetWifiSsid(n.ssid)}>
+                    <Text style={styles.fileName}>📶 {n.ssid}</Text>
+                    <Text style={styles.muted}>{n.signal}% · {n.security}</Text>
+                  </TouchableOpacity>
+                ))}
+                <Text style={styles.label}>Home Wi-Fi Name (SSID)</Text>
+                <TextInput style={styles.input} value={targetWifiSsid} onChangeText={setTargetWifiSsid} placeholder="e.g. JioFiber_5G" />
+                <Text style={styles.label}>Home Wi-Fi Password</Text>
+                <TextInput style={styles.input} value={targetWifiPass} onChangeText={setTargetWifiPass} secureTextEntry placeholder="Wi-Fi password" />
+                {!!wifiMsg && <Text style={styles.hintBox}>{wifiMsg}</Text>}
+                <TouchableOpacity style={styles.primaryBtn} onPress={handleConnectBoxWifi} disabled={wifiBusy}>
+                  <Text style={styles.primaryBtnTxt}>{wifiBusy ? 'Connecting...' : 'Connect Box to Wi-Fi'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.dangerBtn} onPress={() => setShowWifiModal(false)}>
+                  <Text style={styles.dangerBtnTxt}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
+
         <Modal visible={showQrScanner} animationType="slide">
           <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
             <CameraView
@@ -373,88 +601,194 @@ export default function App() {
     );
   }
 
+  const isGuest = user.role === 'TEMPORARY_USER';
   const photos = files.filter((f) => f.type === 'image' && !f.isFolder);
   const videos = files.filter((f) => f.type === 'video' && !f.isFolder);
-  const docs = files.filter((f) => f.type === 'document' && !f.isFolder);
+  const galleryMedia = homeGalleryFilter === 'family'
+    ? [...familyAlbum].sort((a, b) => String(b.modifiedAt).localeCompare(String(a.modifiedAt)))
+    : [...files]
+        .filter((f) => !f.isFolder && (homeGalleryFilter === 'photos' ? f.type === 'image' : homeGalleryFilter === 'videos' ? f.type === 'video' : (f.type === 'image' || f.type === 'video')))
+        .sort((a, b) => String(b.modifiedAt).localeCompare(String(a.modifiedAt)));
+  const galleryGroups: Array<{ label: string; items: NasFileItem[] }> = [];
+  for (const item of galleryMedia) {
+    const label = fmtGalleryDay(item.modifiedAt);
+    const last = galleryGroups[galleryGroups.length - 1];
+    if (last && last.label === label) last.items.push(item);
+    else galleryGroups.push({ label, items: [item] });
+  }
   const filteredFiles = files.filter((f) => !search.trim() || f.name.toLowerCase().includes(search.trim().toLowerCase()));
   const usedPct = storage?.totalBytes ? Math.min(100, Math.round((storage.usedBytes / storage.totalBytes) * 100)) : 0;
 
+  const bgRoot = darkMode ? '#0b1220' : '#f5f8fc';
+  const bgSurface = darkMode ? '#131d31' : '#ffffff';
+  const borderCol = darkMode ? '#22314d' : '#e4ecf5';
+  const inkCol = darkMode ? '#eef4ff' : '#162235';
+  const mutedCol = darkMode ? '#93a5c4' : '#6e7d94';
+
   return (
-    <SafeAreaView style={styles.root}>
-      <StatusBar style="dark" />
-      <View style={styles.header}>
+    <SafeAreaView style={[styles.root, { backgroundColor: bgRoot }]}>
+      <StatusBar style={darkMode ? 'light' : 'dark'} />
+      <View style={[styles.header, { backgroundColor: bgSurface, borderBottomColor: borderCol }]}>
         <View>
-          <Text style={styles.headerTitle}>MyNAS</Text>
-          <Text style={styles.headerSub}>{health ? `${health.deviceName} · Online` : 'NAS Offline'}</Text>
+          <Text style={[styles.headerTitle, { color: inkCol }]}>{isGuest ? 'MyNAS Shared' : 'MyNAS Photos'}</Text>
+          <Text style={styles.headerSub}>
+            {backupState.running
+              ? `↻ Backing up ${backupState.completedInRun}/${backupState.totalInRun} (${backupState.currentPercent}%)`
+              : health
+                ? `☁ ${health.deviceName} · ${isGuest ? 'Guest Access' : backupSettings.enabled ? 'Auto-Backup On' : 'Online'}`
+                : 'NAS Offline'}
+          </Text>
         </View>
-        <TouchableOpacity style={styles.smallBtn} onPress={refreshData}>
-          <Text style={styles.smallBtnTxt}>↻ Refresh</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <TouchableOpacity style={[styles.smallBtn, darkMode && { backgroundColor: '#1e2c45' }]} onPress={() => void toggleDarkMode()}>
+            <Text style={[styles.smallBtnTxt, { color: inkCol }]}>{darkMode ? '☀' : '🌙'}</Text>
+          </TouchableOpacity>
+          {!isGuest && (
+            <TouchableOpacity
+              style={[styles.smallBtn, darkMode && { backgroundColor: '#1e2c45' }]}
+              onPress={() => void handleRunTurboCameraBackup(false)}
+              disabled={backupState.running}
+            >
+              <Text style={[styles.smallBtnTxt, { color: inkCol }]}>{backupState.running ? 'Syncing...' : '☁ Back Up'}</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={[styles.smallBtn, darkMode && { backgroundColor: '#1e2c45' }]} onPress={refreshData}>
+            <Text style={[styles.smallBtnTxt, { color: inkCol }]}>↻</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <View style={styles.body}>
         {tab === 'home' && (
-          <ScrollView contentContainerStyle={styles.scrollPad}>
-            {/* Free Up Phone Space & Already Backed Up Dashboard Suggestion Card */}
-            {(phoneFreeUp.count > 0 || nasCleanup.dupCount > 0) && (
-              <View style={[styles.card, styles.cleanupCard]}>
-                <Text style={styles.sectionTitle}>✨ Already Backed Up — Free Up Space</Text>
-                {phoneFreeUp.count > 0 && (
-                  <>
-                    <Text style={styles.muted}>
-                      {phoneFreeUp.count} photo(s)/video(s) ({fmtBytes(phoneFreeUp.bytes)}) are SHA-256 verified on your Home NAS. Safe to remove local phone copies!
-                    </Text>
-                    <TouchableOpacity style={styles.primaryBtn} onPress={handleFreeUpPhoneSpace}>
-                      <Text style={styles.primaryBtnTxt}>Free Up {fmtBytes(phoneFreeUp.bytes)} from Phone</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
-                {nasCleanup.dupCount > 0 && (
-                  <TouchableOpacity style={styles.secondaryBtn} onPress={handleCleanNasDuplicates}>
-                    <Text style={styles.secondaryBtnTxt}>
-                      Clean {nasCleanup.dupCount} Duplicate(s) on NAS ({fmtBytes(nasCleanup.dupBytes)})
-                    </Text>
-                  </TouchableOpacity>
-                )}
+          <ScrollView contentContainerStyle={styles.gpScroll}>
+            {isGuest && (
+              <View style={styles.guestCard}>
+                <Text style={styles.guestTitle}>👋 Shared With You — {user.displayName}</Text>
+                <Text style={styles.guestSub}>
+                  {user.expiresAt ? `⏳ Access valid until ${new Date(user.expiresAt).toLocaleString()}` : 'Temporary Shared Album Access'}
+                </Text>
               </View>
             )}
 
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Home NAS Storage</Text>
-              <Text style={styles.bigMetric}>{fmtBytes(storage?.usedBytes)} <Text style={styles.muted}>of {fmtBytes(storage?.totalBytes)}</Text></Text>
-              <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${usedPct}%` }]} /></View>
-              <Text style={styles.muted}>{usedPct}% used · {fmtBytes(storage?.availableBytes)} available</Text>
-            </View>
-
-            <View style={styles.gridRow}>
-              <TouchableOpacity style={styles.statBox} onPress={() => setTab('photos')}><Text style={styles.statVal}>{photos.length}</Text><Text style={styles.muted}>Photos</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.statBox} onPress={() => setTab('files')}><Text style={styles.statVal}>{videos.length}</Text><Text style={styles.muted}>Videos</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.statBox} onPress={() => setTab('files')}><Text style={styles.statVal}>{docs.length}</Text><Text style={styles.muted}>Docs</Text></TouchableOpacity>
-            </View>
-
-            <View style={styles.card}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.sectionTitle}>Automatic Phone Backup</Text>
-                <Text style={[styles.badge, backupSettings.enabled ? styles.badgeOk : styles.badgeMuted]}>
-                  {backupSettings.enabled ? 'Active' : 'Paused'}
-                </Text>
-              </View>
-              <Text style={styles.muted}>{backupState.backedUpTotal} items backed up · {backupState.failedCount} failed</Text>
-              <TouchableOpacity style={styles.secondaryBtn} onPress={() => setTab('backup')}>
-                <Text style={styles.secondaryBtnTxt}>Manage Backup &amp; Free Up Space →</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Recent Files</Text>
-              {files.slice(0, 6).map((f) => (
-                <View key={f.id} style={styles.fileRow}>
-                  <Text style={styles.fileName} numberOfLines={1}>{f.isFolder ? '📁 ' : ''}{f.name}</Text>
-                  <Text style={styles.muted}>{f.isFolder ? 'Folder' : fmtBytes(f.size)}</Text>
+            {/* Google Photos–style Live Auto-Backup Bar */}
+            {!isGuest && backupState.running && (
+              <View style={styles.gpBackupStrip}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.gpBackupTxt}>↻ Backing up: {backupState.currentFile || 'Scanning camera roll...'}</Text>
+                  <Text style={styles.gpBackupPct}>{backupState.currentPercent}%</Text>
                 </View>
+                <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${backupState.currentPercent}%` }]} /></View>
+              </View>
+            )}
+
+            {/* Compact Horizontal Smart Suggestions Strip */}
+            {!isGuest && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gpChipsScroll}>
+                {readiness && (
+                  <TouchableOpacity style={[styles.gpSugChip, readiness.ready ? styles.gpSugChipGreen : styles.gpSugChipBlue]} onPress={() => setTab('backup')}>
+                    <Text style={styles.gpSugChipTxt}>
+                      {readiness.ready ? '🛡 Phone Upgrade Ready ✓' : `🛡 Readiness ${readiness.scorePercent}% · ${readiness.contactsCount} contacts`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {phoneFreeUp.count > 0 && (
+                  <TouchableOpacity style={[styles.gpSugChip, styles.gpSugChipBlue]} onPress={handleFreeUpPhoneSpace}>
+                    <Text style={styles.gpSugChipTxt}>✨ Free up {fmtBytes(phoneFreeUp.bytes)} ({phoneFreeUp.count} backed up)</Text>
+                  </TouchableOpacity>
+                )}
+                {nasCleanup.dupCount > 0 && (
+                  <TouchableOpacity style={[styles.gpSugChip, styles.gpSugChipWarn]} onPress={handleCleanNasDuplicates}>
+                    <Text style={styles.gpSugChipTxt}>❐ Clean {nasCleanup.dupCount} duplicate(s) · {fmtBytes(nasCleanup.dupBytes)}</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.gpSugChip} onPress={() => setTab('backup')}>
+                  <Text style={styles.gpSugChipTxt}>₹0/mo · No Subscription</Text>
+                </TouchableOpacity>
+                <View style={styles.gpSugChip}>
+                  <Text style={styles.gpSugChipTxt}>
+                    ▰ {fmtBytes(storage?.usedBytes)} / {fmtBytes(storage?.totalBytes)} ({usedPct}%)
+                  </Text>
+                </View>
+              </ScrollView>
+            )}
+
+            {/* Gallery Filter Pills */}
+            <View style={styles.gpFilterRow}>
+              {([
+                ['all', `All (${photos.length + videos.length})`],
+                ['photos', `Photos (${photos.length})`],
+                ['videos', `Videos (${videos.length})`],
+                ...(!isGuest ? [['family', `🏠 Family (${familyAlbum.length})`]] : []),
+              ] as Array<['all' | 'photos' | 'videos' | 'family', string]>).map(([key, label]) => (
+                <TouchableOpacity
+                  key={key}
+                  style={[
+                    styles.gpFilterChip,
+                    { backgroundColor: bgSurface, borderColor: borderCol },
+                    homeGalleryFilter === key && styles.gpFilterChipActive,
+                  ]}
+                  onPress={() => setHomeGalleryFilter(key)}
+                >
+                  <Text style={[styles.gpFilterTxt, { color: inkCol }, homeGalleryFilter === key && styles.gpFilterTxtActive]}>{label}</Text>
+                </TouchableOpacity>
               ))}
-              {!files.length && <Text style={styles.muted}>No files uploaded yet.</Text>}
             </View>
+
+            {/* Edge-to-Edge 3-Column Date-Grouped Mobile Gallery */}
+            {galleryGroups.length === 0 ? (
+              <View style={[styles.gpEmptyBox, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+                <Text style={{ fontSize: 40 }}>{homeGalleryFilter === 'family' ? '🏠' : '🖼️'}</Text>
+                <Text style={[styles.sectionTitle, { color: inkCol }]}>
+                  {homeGalleryFilter === 'family' ? 'Family Shared Album is Empty' : 'Your Private Gallery is Ready'}
+                </Text>
+                <Text style={[styles.muted, { color: mutedCol, textAlign: 'center' }]}>
+                  {homeGalleryFilter === 'family'
+                    ? 'Tap any of your photos and choose "Add to Family Album" to share favorite moments with family.'
+                    : 'Turn on Auto-Backup or tap below to back up your camera roll directly to your Home NAS with duplicate skipping and SHA-256 verification.'}
+                </Text>
+                {!isGuest && homeGalleryFilter !== 'family' && (
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() => void handleRunTurboCameraBackup(false)}
+                  >
+                    <Text style={styles.primaryBtnTxt}>📱 Back Up Camera Roll Now</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : (
+              galleryGroups.map((group) => (
+                <View key={group.label} style={styles.gpDaySection}>
+                  <View style={styles.gpDayHead}>
+                    <Text style={[styles.gpDayTitle, { color: inkCol }]}>{group.label}</Text>
+                    <Text style={[styles.muted, { color: mutedCol }]}>{group.items.length}</Text>
+                  </View>
+                  <View style={styles.gpGridWrap}>
+                    {group.items.map((item) => (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={styles.gpTile}
+                        activeOpacity={0.85}
+                        onPress={() => setLightboxPhoto(item)}
+                      >
+                        <Image
+                          source={{
+                            uri: `${mynasClient.getActiveBaseUrl()}/api/files/${item.id}/thumbnail`,
+                            headers: { Authorization: `Bearer ${mynasClient.getAccessToken()}` },
+                          }}
+                          style={styles.gpTileImg}
+                          resizeMode="cover"
+                        />
+                        {item.type === 'video' && (
+                          <View style={styles.gpVideoPill}>
+                            <Text style={styles.gpVideoPillTxt}>▶</Text>
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              ))
+            )}
           </ScrollView>
         )}
 
@@ -504,23 +838,51 @@ export default function App() {
           />
         )}
 
-        {tab === 'backup' && (
+        {tab === 'backup' && !isGuest && (
           <ScrollView contentContainerStyle={styles.scrollPad}>
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Automatic Photo &amp; Video Backup</Text>
-              <Text style={styles.muted}>Photos and videos are backed up directly to human-readable folders on your Home NAS HDD with SHA-256 checksum verification.</Text>
+            {readiness && (
+              <View style={[styles.shieldCard, !readiness.ready && styles.shieldCardBlue]}>
+                <Text style={styles.shieldTitle}>
+                  {readiness.ready ? '🛡 Phone Upgrade Ready ✓ (100%)' : `🛡 Phone Backup Readiness — ${readiness.scorePercent}%`}
+                </Text>
+                <Text style={styles.shieldSub}>
+                  {readiness.verifiedBackedUpMedia} verified media · {readiness.contactsCount} recallable contacts · ₹0/month to MyNAS (Est. ₹{readiness.estimatedYearlySavingsInr}/yr saved vs. Cloud)
+                </Text>
+              </View>
+            )}
+
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <Text style={[styles.sectionTitle, { color: inkCol }]}>📇 Recallable Phone Contacts Backup &amp; Restore</Text>
+              <Text style={[styles.muted, { color: mutedCol }]}>
+                Back up all contacts from this phone to your Home NAS ({readiness?.contactsCount ?? 0} saved). When you buy a new iPhone or Android, tap Restore below to recall every contact back into your phone!
+              </Text>
+              <TouchableOpacity style={styles.primaryBtn} onPress={handleBackupContacts} disabled={contactsBusy}>
+                <Text style={styles.primaryBtnTxt}>{contactsBusy ? 'Working...' : '📇 Back Up Phone Contacts Now'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={handleRestoreContacts} disabled={contactsBusy || !(readiness?.contactsCount)}>
+                <Text style={styles.secondaryBtnTxt}>📲 Restore Contacts to This New Phone</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <Text style={[styles.sectionTitle, { color: inkCol }]}>Automatic Photo &amp; Video Backup</Text>
+              <Text style={[styles.muted, { color: mutedCol }]}>Photos and videos are backed up directly to human-readable folders on your Home NAS HDD with SHA-256 checksum verification.</Text>
 
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Enable Automatic Backup</Text>
+                <Text style={[styles.switchLabel, { color: inkCol }]}>Enable Automatic Backup</Text>
                 <Switch value={backupSettings.enabled} onValueChange={(v) => void toggleBackupSetting('enabled', v)} trackColor={{ true: '#1976e9' }} />
               </View>
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Wi-Fi Only (save mobile data)</Text>
+                <Text style={[styles.switchLabel, { color: inkCol }]}>Wi-Fi Only (save mobile data)</Text>
                 <Switch value={backupSettings.wifiOnly} onValueChange={(v) => void toggleBackupSetting('wifiOnly', v)} trackColor={{ true: '#1976e9' }} />
               </View>
               <View style={styles.switchRow}>
-                <Text style={styles.switchLabel}>Include Videos</Text>
+                <Text style={[styles.switchLabel, { color: inkCol }]}>Include Videos</Text>
                 <Switch value={backupSettings.includeVideos} onValueChange={(v) => void toggleBackupSetting('includeVideos', v)} trackColor={{ true: '#1976e9' }} />
+              </View>
+              <View style={styles.switchRow}>
+                <Text style={[styles.switchLabel, { color: inkCol }]}>Keep Screen Awake During Turbo Sync</Text>
+                <Switch value={keepAwakeSync} onValueChange={setKeepAwakeSync} trackColor={{ true: '#1976e9' }} />
               </View>
 
               {backupState.running && (
@@ -536,7 +898,7 @@ export default function App() {
               <TouchableOpacity
                 style={styles.primaryBtn}
                 disabled={backupState.running}
-                onPress={() => void runCameraBackup(setBackupState, false).then(() => refreshData())}
+                onPress={() => void handleRunTurboCameraBackup(false)}
               >
                 <Text style={styles.primaryBtnTxt}>{backupState.running ? 'Backing up...' : 'Back Up Camera Roll Now'}</Text>
               </TouchableOpacity>
@@ -551,10 +913,172 @@ export default function App() {
                 <TouchableOpacity
                   style={styles.secondaryBtn}
                   disabled={backupState.running}
-                  onPress={() => void runCameraBackup(setBackupState, true).then(() => refreshData())}
+                  onPress={() => void handleRunTurboCameraBackup(true)}
                 >
                   <Text style={styles.secondaryBtnTxt}>Retry {backupState.failedCount} Failed Item(s)</Text>
                 </TouchableOpacity>
+              )}
+            </View>
+          </ScrollView>
+        )}
+
+        {tab === 'guardian' && user.role === 'ADMIN' && (
+          <ScrollView contentContainerStyle={styles.scrollPad}>
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.sectionTitle, { color: textCol }]}>🛡 Device Guardian</Text>
+                <Text style={[styles.badge, guardianOverview?.overallHealth === 'healthy' ? styles.badgeOk : styles.badgeMuted]}>
+                  {(guardianOverview?.overallHealth || 'checking').toUpperCase()}
+                </Text>
+              </View>
+              <Text style={[styles.muted, { color: mutedCol }]}>
+                Deterministic local security agent (no LLM/AI). Daemon: {guardianOverview?.daemon.status || 'unknown'} · Audit Chain: {guardianOverview?.eventChain.intact ? 'INTACT' : 'CHECK'}
+              </Text>
+              <View style={styles.gridRow}>
+                <View style={[styles.statBox, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+                  <Text style={[styles.statVal, { color: textCol }]}>{guardianOverview?.deviceCounts.approved ?? 0}</Text>
+                  <Text style={[styles.muted, { color: mutedCol }]}>Approved</Text>
+                </View>
+                <View style={[styles.statBox, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+                  <Text style={[styles.statVal, { color: textCol }]}>{guardianOverview?.deviceCounts.pending ?? 0}</Text>
+                  <Text style={[styles.muted, { color: mutedCol }]}>Pending</Text>
+                </View>
+                <View style={[styles.statBox, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+                  <Text style={[styles.statVal, { color: textCol }]}>{guardianOverview?.suspiciousAttemptsCount ?? 0}</Text>
+                  <Text style={[styles.muted, { color: mutedCol }]}>Alerts</Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={guardianOverview?.policy.appLocked ? styles.primaryBtn : styles.dangerBtn}
+                onPress={() => {
+                  const nextLock = !guardianOverview?.policy.appLocked;
+                  Alert.alert(
+                    nextLock ? 'Enable Emergency App Lock?' : 'Unlock Family Access?',
+                    nextLock
+                      ? 'All non-owner family and guest access will be blocked immediately until you unlock.'
+                      : 'Restore normal access for approved family members?',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: nextLock ? 'Lock Now' : 'Unlock',
+                        style: nextLock ? 'destructive' : 'default',
+                        onPress: async () => {
+                          try {
+                            await mynasClient.setGuardianAppLock(nextLock);
+                            await refreshData();
+                          } catch (err) {
+                            Alert.alert('Device Guardian', err instanceof Error ? err.message : 'Action failed');
+                          }
+                        },
+                      },
+                    ],
+                  );
+                }}
+              >
+                <Text style={guardianOverview?.policy.appLocked ? styles.primaryBtnTxt : styles.dangerBtnTxt}>
+                  {guardianOverview?.policy.appLocked ? '🔓 Unlock Family Access' : '🔒 Emergency App Lock'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <Text style={[styles.sectionTitle, { color: textCol }]}>Devices ({guardianDevices.length})</Text>
+              {guardianDevices.length === 0 ? (
+                <Text style={[styles.muted, { color: mutedCol }]}>No cryptographically paired devices registered yet.</Text>
+              ) : (
+                guardianDevices.map((d) => (
+                  <View key={d.id} style={[styles.fileRow, { flexDirection: 'column', gap: 6 }]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.fileName, { color: textCol }]}>{d.deviceName} (@{d.username})</Text>
+                      <Text style={[styles.badge, d.status === 'APPROVED' ? styles.badgeOk : styles.badgeMuted]}>{d.status}</Text>
+                    </View>
+                    <Text style={[styles.muted, { color: mutedCol }]}>
+                      {d.deviceType} · fp:{d.fingerprint.slice(0, 12)}… · {d.activeSessionCount} active session(s)
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {d.status === 'PENDING' && (
+                        <>
+                          <TouchableOpacity
+                            style={styles.primaryBtnSm}
+                            onPress={async () => {
+                              await mynasClient.approveGuardianDevice(d.id);
+                              await refreshData();
+                            }}
+                          >
+                            <Text style={styles.primaryBtnTxt}>Approve</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.smallBtn}
+                            onPress={async () => {
+                              await mynasClient.rejectGuardianDevice(d.id);
+                              await refreshData();
+                            }}
+                          >
+                            <Text style={styles.smallBtnTxt}>Reject</Text>
+                          </TouchableOpacity>
+                        </>
+                      )}
+                      {d.status === 'APPROVED' && (
+                        <TouchableOpacity
+                          style={styles.smallBtn}
+                          onPress={() => {
+                            Alert.alert('Revoke Device?', `Immediately revoke "${d.deviceName}" and invalidate its sessions?`, [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Revoke',
+                                style: 'destructive',
+                                onPress: async () => {
+                                  await mynasClient.revokeGuardianDevice(d.id);
+                                  await refreshData();
+                                },
+                              },
+                            ]);
+                          }}
+                        >
+                          <Text style={[styles.smallBtnTxt, { color: '#dc3a52' }]}>Revoke</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+                ))
+              )}
+            </View>
+
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <Text style={[styles.sectionTitle, { color: textCol }]}>Network &amp; Storage Security</Text>
+              <Text style={[styles.muted, { color: mutedCol }]}>
+                Tailscale: {guardianOverview?.networkSummary.tailscaleConnected ? 'Connected' : 'Local LAN Only'} · Funnel: {guardianOverview?.networkSummary.funnelEnabled ? 'ENABLED (PUBLIC!)' : 'Disabled (Private)'}
+              </Text>
+              <Text style={[styles.muted, { color: mutedCol }]}>
+                Firewall: {guardianOverview?.networkSummary.firewallStatus || 'unknown'} · Storage: {guardianOverview?.storageSummary.mounted ? 'Mounted' : 'Disconnected'} · Encrypted: {guardianOverview?.storageSummary.encrypted ? 'Yes' : 'No'}
+              </Text>
+            </View>
+
+            <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
+              <Text style={[styles.sectionTitle, { color: textCol }]}>Security Alerts ({guardianNotifs.filter((n) => !n.acknowledged).length} unread)</Text>
+              {guardianNotifs.length === 0 ? (
+                <Text style={[styles.muted, { color: mutedCol }]}>No security alerts recorded.</Text>
+              ) : (
+                guardianNotifs.slice(0, 12).map((n) => (
+                  <View key={n.id} style={[styles.fileRow, { flexDirection: 'column', gap: 4 }]}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.fileName, { color: textCol }]}>[{n.severity.toUpperCase()}] {n.eventType}</Text>
+                      {!n.acknowledged && (
+                        <TouchableOpacity
+                          style={styles.smallBtn}
+                          onPress={async () => {
+                            await mynasClient.ackGuardianNotification(n.id);
+                            await refreshData();
+                          }}
+                        >
+                          <Text style={styles.smallBtnTxt}>Ack</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <Text style={[styles.muted, { color: mutedCol }]}>{n.detail}</Text>
+                    <Text style={[styles.muted, { color: mutedCol }]}>Action: {n.actionTaken}</Text>
+                  </View>
+                ))
               )}
             </View>
           </ScrollView>
@@ -567,6 +1091,14 @@ export default function App() {
               <Text style={styles.muted}>@{user.username} · {user.role.replace('_', ' ')}</Text>
               <Text style={styles.label}>Active Server Endpoint</Text>
               <Text style={styles.codeTxt}>{mynasClient.getActiveBaseUrl()}</Text>
+              {user.role === 'ADMIN' && (
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => { setWifiModalMode('admin'); setWifiMsg(''); setShowWifiModal(true); void handleScanBoxWifi(); }}
+                >
+                  <Text style={styles.secondaryBtnTxt}>📶 Manage / Switch Raspberry Pi Home Wi-Fi</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity style={styles.dangerBtn} onPress={async () => { await mynasClient.logout(); setUser(null); }}>
                 <Text style={styles.dangerBtnTxt}>Sign Out</Text>
               </TouchableOpacity>
@@ -575,55 +1107,98 @@ export default function App() {
         )}
       </View>
 
-      {/* Fullscreen Photo Lightbox */}
+      {/* Admin Wi-Fi Switcher Modal */}
+      <Modal visible={showWifiModal && wifiModalMode === 'admin'} transparent animationType="slide">
+        <SafeAreaView style={styles.lightboxRoot}>
+          <ScrollView contentContainerStyle={{ padding: 18 }}>
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>📶 Switch Raspberry Pi Home Wi-Fi</Text>
+              <Text style={styles.muted}>Connect your MyNAS box to any Wi-Fi network — works on any router without changing your remote URL.</Text>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={handleScanBoxWifi} disabled={wifiBusy}>
+                <Text style={styles.secondaryBtnTxt}>{wifiBusy ? 'Scanning...' : '🔍 Scan Nearby Wi-Fi'}</Text>
+              </TouchableOpacity>
+              {wifiNetworks.map((n) => (
+                <TouchableOpacity key={n.ssid} style={styles.fileRow} onPress={() => setTargetWifiSsid(n.ssid)}>
+                  <Text style={styles.fileName}>📶 {n.ssid}{n.inUse ? ' ✓' : ''}</Text>
+                  <Text style={styles.muted}>{n.signal}% · {n.security}</Text>
+                </TouchableOpacity>
+              ))}
+              <Text style={styles.label}>Wi-Fi Name (SSID)</Text>
+              <TextInput style={styles.input} value={targetWifiSsid} onChangeText={setTargetWifiSsid} placeholder="e.g. Airtel_Home_5G" />
+              <Text style={styles.label}>Wi-Fi Password</Text>
+              <TextInput style={styles.input} value={targetWifiPass} onChangeText={setTargetWifiPass} secureTextEntry placeholder="Wi-Fi password" />
+              {!!wifiMsg && <Text style={styles.hintBox}>{wifiMsg}</Text>}
+              <TouchableOpacity style={styles.primaryBtn} onPress={handleConnectBoxWifi} disabled={wifiBusy}>
+                <Text style={styles.primaryBtnTxt}>{wifiBusy ? 'Connecting...' : 'Connect Raspberry Pi'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.dangerBtn} onPress={() => setShowWifiModal(false)}>
+                <Text style={styles.dangerBtnTxt}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Admin-Only Storage Drive Unlock Modal */}
       <Modal visible={Boolean(driveLock?.enabled && driveLock.locked)} transparent animationType="slide">
         <SafeAreaView style={styles.lightboxRoot}>
           <View style={[styles.card, { margin: 20 }]}>
-            <Text style={styles.sectionTitle}>🔒 Unlock {driveLock?.driveLabel || 'Seagate HDD'}</Text>
-            <Text style={styles.muted}>Enter your storage drive password to access files and backups.</Text>
-            {driveLock?.hasSavedPassword && (
-              <TouchableOpacity
-                style={styles.secondaryBtn}
-                onPress={async () => {
-                  setDriveUnlockError('');
-                  try {
-                    await mynasClient.unlockDrive({ useSaved: true });
-                    await refreshData();
-                  } catch (err) {
-                    setDriveUnlockError(err instanceof Error ? err.message : 'Unlock failed');
-                  }
-                }}
-              >
-                <Text style={styles.secondaryBtnTxt}>🔑 Unlock Using Saved Vault Password</Text>
-              </TouchableOpacity>
+            <Text style={styles.sectionTitle}>🔒 {driveLock?.driveLabel || 'Seagate HDD'} Locked</Text>
+            {user.role === 'ADMIN' ? (
+              <>
+                <Text style={styles.muted}>Enter your storage drive password once — all family members will then access MyNAS automatically without re-entering it.</Text>
+                {driveLock?.hasSavedPassword && (
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={async () => {
+                      setDriveUnlockError('');
+                      try {
+                        await mynasClient.unlockDrive({ useSaved: true });
+                        await refreshData();
+                      } catch (err) {
+                        setDriveUnlockError(err instanceof Error ? err.message : 'Unlock failed');
+                      }
+                    }}
+                  >
+                    <Text style={styles.secondaryBtnTxt}>🔑 Unlock Using Saved Vault Password</Text>
+                  </TouchableOpacity>
+                )}
+                <TextInput
+                  style={styles.input}
+                  value={drivePasswordInput}
+                  onChangeText={setDrivePasswordInput}
+                  secureTextEntry
+                  placeholder="Enter drive password"
+                />
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>Save password in MyNAS Vault</Text>
+                  <Switch value={saveDrivePassword} onValueChange={setSaveDrivePassword} trackColor={{ true: '#1976e9' }} />
+                </View>
+                {!!driveUnlockError && <Text style={styles.errorText}>{driveUnlockError}</Text>}
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={async () => {
+                    setDriveUnlockError('');
+                    try {
+                      await mynasClient.unlockDrive({ password: drivePasswordInput, savePassword: saveDrivePassword, autoUnlockOnBoot: saveDrivePassword });
+                      setDrivePasswordInput('');
+                      await refreshData();
+                    } catch (err) {
+                      setDriveUnlockError(err instanceof Error ? err.message : 'Incorrect drive password');
+                    }
+                  }}
+                >
+                  <Text style={styles.primaryBtnTxt}>Unlock Drive for Family</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={styles.muted}>Your Family Admin has not unlocked the storage drive yet. You do not need the drive password — ask your Admin to unlock it once, then tap Check Again.</Text>
+                <TouchableOpacity style={styles.primaryBtn} onPress={() => void refreshData()}>
+                  <Text style={styles.primaryBtnTxt}>↻ Check Again</Text>
+                </TouchableOpacity>
+              </>
             )}
-            <TextInput
-              style={styles.input}
-              value={drivePasswordInput}
-              onChangeText={setDrivePasswordInput}
-              secureTextEntry
-              placeholder="Enter drive password"
-            />
-            <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>Save password in MyNAS Vault</Text>
-              <Switch value={saveDrivePassword} onValueChange={setSaveDrivePassword} trackColor={{ true: '#1976e9' }} />
-            </View>
-            {!!driveUnlockError && <Text style={styles.errorText}>{driveUnlockError}</Text>}
-            <TouchableOpacity
-              style={styles.primaryBtn}
-              onPress={async () => {
-                setDriveUnlockError('');
-                try {
-                  await mynasClient.unlockDrive({ password: drivePasswordInput, savePassword: saveDrivePassword });
-                  setDrivePasswordInput('');
-                  await refreshData();
-                } catch (err) {
-                  setDriveUnlockError(err instanceof Error ? err.message : 'Incorrect drive password');
-                }
-              }}
-            >
-              <Text style={styles.primaryBtnTxt}>Unlock Storage Drive</Text>
-            </TouchableOpacity>
           </View>
         </SafeAreaView>
       </Modal>
@@ -632,9 +1207,26 @@ export default function App() {
         <SafeAreaView style={styles.lightboxRoot}>
           <View style={styles.lightboxHead}>
             <Text style={styles.lightboxTitle} numberOfLines={1}>{lightboxPhoto?.name}</Text>
-            <TouchableOpacity onPress={() => setLightboxPhoto(null)}>
-              <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>Close ×</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+              {!isGuest && lightboxPhoto && (
+                <TouchableOpacity
+                  onPress={async () => {
+                    try {
+                      await mynasClient.familyAlbumAdd(lightboxPhoto.id);
+                      Alert.alert('Shared!', `Added "${lightboxPhoto.name}" to the Family Shared Album.`);
+                      void refreshData();
+                    } catch (err) {
+                      Alert.alert('Family Album', err instanceof Error ? err.message : 'Could not add photo');
+                    }
+                  }}
+                >
+                  <Text style={{ color: '#8ad4ff', fontSize: 13, fontWeight: '700' }}>🏠 Family</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity onPress={() => setLightboxPhoto(null)}>
+                <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>Close ×</Text>
+              </TouchableOpacity>
+            </View>
           </View>
           {lightboxPhoto && (
             <Image
@@ -649,11 +1241,15 @@ export default function App() {
         </SafeAreaView>
       </Modal>
 
-      <View style={styles.bottomNav}>
-        {(['home', 'files', 'photos', 'backup', 'account'] as Tab[]).map((item) => (
+      <View style={[styles.bottomNav, { backgroundColor: bgSurface, borderTopColor: borderCol }]}>
+        {((isGuest
+          ? ['home', 'files', 'photos', 'account']
+          : user.role === 'ADMIN'
+            ? ['home', 'files', 'photos', 'backup', 'guardian', 'account']
+            : ['home', 'files', 'photos', 'backup', 'account']) as Tab[]).map((item) => (
           <TouchableOpacity key={item} style={styles.navItem} onPress={() => setTab(item)}>
-            <Text style={[styles.navTxt, tab === item && styles.navTxtActive]}>
-              {item === 'home' ? 'Home' : item === 'files' ? 'Files' : item === 'photos' ? 'Photos' : item === 'backup' ? 'Backup' : 'Account'}
+            <Text style={[styles.navTxt, { color: mutedCol }, tab === item && styles.navTxtActive]}>
+              {item === 'home' ? 'Home' : item === 'files' ? 'Files' : item === 'photos' ? 'Photos' : item === 'backup' ? 'Backup' : item === 'guardian' ? '🛡 Guard' : 'Account'}
             </Text>
           </TouchableOpacity>
         ))}
@@ -729,4 +1325,35 @@ const styles = StyleSheet.create({
   navItem: { flex: 1, alignItems: 'center' },
   navTxt: { fontSize: 12, fontWeight: '600', color: '#6e7d94' },
   navTxtActive: { color: '#1976e9', fontWeight: '800' },
+  gpScroll: { paddingBottom: 24, gap: 10 },
+  gpBackupStrip: { marginHorizontal: 12, marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: '#ebf4ff', borderWidth: 1, borderColor: '#bcd7fb', gap: 6 },
+  gpBackupTxt: { fontSize: 12, fontWeight: '700', color: '#114c99', flex: 1 },
+  gpBackupPct: { fontSize: 12, fontWeight: '800', color: '#1976e9' },
+  gpChipsScroll: { paddingHorizontal: 12, paddingTop: 10, gap: 8 },
+  gpSugChip: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#dce6f2', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  gpSugChipBlue: { backgroundColor: '#edf5ff', borderColor: '#a8cdfa' },
+  gpSugChipGreen: { backgroundColor: '#e6f9f0', borderColor: '#9ce2bf' },
+  gpSugChipWarn: { backgroundColor: '#fff6ea', borderColor: '#f5cfa0' },
+  guestCard: { marginHorizontal: 12, marginTop: 10, padding: 14, borderRadius: 14, backgroundColor: '#144272', gap: 4 },
+  guestTitle: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  guestSub: { color: '#d4e6ff', fontSize: 12 },
+  shieldCard: { borderRadius: 14, padding: 16, backgroundColor: '#0f7f50', gap: 6 },
+  shieldCardBlue: { backgroundColor: '#1976e9' },
+  shieldTitle: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  shieldSub: { color: '#e6f6ff', fontSize: 12, lineHeight: 18 },
+  gpSugChipTxt: { fontSize: 12, fontWeight: '700', color: '#162235' },
+  gpFilterRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 12 },
+  gpFilterChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e4ecf5' },
+  gpFilterChipActive: { backgroundColor: '#1976e9', borderColor: '#1976e9' },
+  gpFilterTxt: { fontSize: 12, fontWeight: '600', color: '#3b4a62' },
+  gpFilterTxtActive: { color: '#fff', fontWeight: '700' },
+  gpEmptyBox: { margin: 14, padding: 28, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#d4e4f8', alignItems: 'center', gap: 10 },
+  gpDaySection: { marginTop: 6 },
+  gpDayHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6 },
+  gpDayTitle: { fontSize: 14, fontWeight: '700', color: '#162235' },
+  gpGridWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  gpTile: { width: '33.3333%', aspectRatio: 1, padding: 1.5, position: 'relative' },
+  gpTileImg: { width: '100%', height: '100%', backgroundColor: '#e4ecf5', borderRadius: 2 },
+  gpVideoPill: { position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(10,18,34,0.72)', borderRadius: 999, paddingHorizontal: 6, paddingVertical: 2 },
+  gpVideoPillTxt: { color: '#fff', fontSize: 10, fontWeight: '800' },
 });

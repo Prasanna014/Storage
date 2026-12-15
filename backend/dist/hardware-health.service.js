@@ -37,7 +37,11 @@ let HardwareHealthService = class HardwareHealthService {
             warning: null,
         };
         const drives = isLinux ? this.inspectSmartDrives() : [];
+        const mountHealth = isLinux ? this.inspectMountReadOnly() : { mounted: (0, fs_1.existsSync)(this.root), readOnly: false, fsType: null };
         const warnings = [];
+        if (mountHealth.readOnly) {
+            warnings.push(`CRITICAL: Storage filesystem at ${this.root} (${mountHealth.fsType ?? 'unknown'}) remounted READ-ONLY. Halt writes and inspect drive health immediately.`);
+        }
         if (cpuTempC !== null && cpuTempC >= 80) {
             warnings.push(`High Raspberry Pi CPU temperature (${cpuTempC.toFixed(1)}°C). Ensure active cooling or heatsink airflow.`);
         }
@@ -64,6 +68,7 @@ let HardwareHealthService = class HardwareHealthService {
             },
             cpuTempC,
             power: powerTelemetry,
+            mountHealth,
             drives,
             warnings,
             powerControlEnabled: isLinux && process.env.MYNAS_POWER_CONTROL_ENABLED === 'true',
@@ -184,10 +189,22 @@ let HardwareHealthService = class HardwareHealthService {
             reallocatedSectors: null,
             pendingSectors: null,
             warningMessage: null,
+            smartBridgeLimitation: null,
         };
-        const smart = (0, child_process_1.spawnSync)('smartctl', ['-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
-        if (smart.error || !smart.stdout)
-            return base;
+        let smart = (0, child_process_1.spawnSync)('smartctl', ['-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
+        if ((smart.error || smart.status !== 0 || !smart.stdout) && disk.tran === 'usb') {
+            const satTry = (0, child_process_1.spawnSync)('smartctl', ['-d', 'sat', '-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
+            if (!satTry.error && satTry.stdout)
+                smart = satTry;
+        }
+        if (smart.error || !smart.stdout) {
+            return {
+                ...base,
+                smartBridgeLimitation: disk.tran === 'usb'
+                    ? 'This USB-to-SATA enclosure bridge does not expose SMART telemetry to Linux smartctl (even with -d sat).'
+                    : 'SMART telemetry unavailable on this block device or smartmontools is not permitted.',
+            };
+        }
         try {
             const data = JSON.parse(smart.stdout);
             const attrs = data.ata_smart_attributes?.table ?? [];
@@ -208,6 +225,9 @@ let HardwareHealthService = class HardwareHealthService {
                 smartStatus = 'WARNING';
                 warningMessage = `High drive temperature (${temp}°C). Improve ventilation around the HDD enclosure.`;
             }
+            const smartBridgeLimitation = smartStatus === 'UNAVAILABLE' && disk.tran === 'usb'
+                ? 'USB-to-SATA enclosure bridge did not report SMART health status; monitor capacity and I/O errors separately.'
+                : null;
             return {
                 ...base,
                 smartStatus,
@@ -216,11 +236,28 @@ let HardwareHealthService = class HardwareHealthService {
                 reallocatedSectors: reallocated,
                 pendingSectors: pending,
                 warningMessage,
+                smartBridgeLimitation,
             };
         }
         catch {
-            return base;
+            return {
+                ...base,
+                smartBridgeLimitation: disk.tran === 'usb'
+                    ? 'USB-to-SATA bridge returned unreadable SMART payload.'
+                    : 'Unable to parse smartctl JSON output.',
+            };
         }
+    }
+    inspectMountReadOnly() {
+        const mp = (0, child_process_1.spawnSync)('mountpoint', ['-q', this.root], { timeout: 3_000, windowsHide: true });
+        const fm = (0, child_process_1.spawnSync)('findmnt', ['-n', '-o', 'FSTYPE,OPTIONS', '--target', this.root], { encoding: 'utf8', timeout: 3_000, windowsHide: true });
+        if (fm.error || fm.status !== 0 || !fm.stdout) {
+            return { mounted: mp.status === 0, readOnly: false, fsType: null };
+        }
+        const parts = fm.stdout.trim().split(/\s+/);
+        const fsType = parts[0] || null;
+        const opts = (parts[1] || '').split(',');
+        return { mounted: mp.status === 0, readOnly: opts.includes('ro'), fsType };
     }
     audit(event, userId, fileId, name) {
         try {

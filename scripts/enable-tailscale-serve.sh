@@ -16,5 +16,12 @@ if ! systemctl is-active --quiet mynas.service; then
   exit 1
 fi
 
+# Security requirement: Keep Tailscale Funnel DISABLED unless owner explicitly enables public exposure.
+if tailscale funnel status 2>/dev/null | grep -qiE 'funnel on|https://'; then
+  echo "WARNING: Tailscale Funnel appears enabled! Disabling public Funnel to keep NAS private to tailnet."
+  tailscale funnel --https=443 off >/dev/null 2>&1 || true
+fi
+
 tailscale serve --bg --https=443 http://127.0.0.1:3000
+echo "Private Tailscale Serve HTTPS configured (Funnel remains OFF)."
 tailscale serve status

@@ -108,6 +108,16 @@ class CreateBackupJobDto {
   @IsInt()
   @Min(1)
   retentionCount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  scheduleIntervalHours?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  incremental?: boolean;
 }
 
 class UpdateRemoteAccessDto {
@@ -178,6 +188,13 @@ class CheckExistingDto {
   @ValidateNested({ each: true })
   @Type(() => CheckExistingItemDto)
   items!: CheckExistingItemDto[];
+}
+
+class DownloadZipDto {
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('4', { each: true })
+  fileIds!: string[];
 }
 
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
@@ -256,7 +273,13 @@ export class NasController {
   @Post('backups/jobs')
   @Roles(Role.ADMIN)
   createBackupJob(@Req() request: AuthenticatedRequest, @Body() body: CreateBackupJobDto) {
-    return this.nasService.createBackupJob(this.user(request), body.name, body.retentionCount);
+    return this.nasService.createBackupJob(
+      this.user(request),
+      body.name,
+      body.retentionCount,
+      body.scheduleIntervalHours,
+      body.incremental ?? true,
+    );
   }
 
   @Get('backups/jobs')
@@ -306,6 +329,24 @@ export class NasController {
   @Post('files/cleanup-duplicates')
   cleanupDuplicates(@Req() request: AuthenticatedRequest) {
     return this.nasService.cleanupDuplicates(this.user(request));
+  }
+
+  @Post('files/download-zip')
+  @HttpCode(200)
+  downloadFilesZip(@Req() request: AuthenticatedRequest, @Body() body: DownloadZipDto, @Res() response: Response) {
+    const out = this.nasService.buildFilesZip(this.user(request), body.fileIds);
+    response.setHeader('Content-Type', 'application/zip');
+    response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+    response.send(out.buffer);
+  }
+
+  @Get('export/my-data')
+  @Roles(Role.ADMIN, Role.FAMILY_USER)
+  exportMyData(@Req() request: AuthenticatedRequest, @Res() response: Response) {
+    const out = this.nasService.buildUserDataExportZip(this.user(request));
+    response.setHeader('Content-Type', 'application/zip');
+    response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+    response.send(out.buffer);
   }
 
   @Get('shares')
@@ -362,8 +403,10 @@ export class NasController {
   }
 
   @Get('files/:id/thumbnail')
-  thumbnail(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return new StreamableFile(this.nasService.thumbnail(this.user(request), id), { type: 'image/jpeg' });
+  thumbnail(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Res({ passthrough: true }) response: Response) {
+    const thumb = this.nasService.thumbnail(this.user(request), id);
+    response.setHeader('Cache-Control', thumb.immutable ? 'private, max-age=86400, immutable' : 'private, max-age=60');
+    return new StreamableFile(thumb.stream, { type: thumb.mimeType });
   }
 
   @Post('files/:id/stream-ticket')
@@ -401,6 +444,14 @@ export class NasController {
   @Get('folders/:id/children')
   folderChildren(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
     return this.nasService.listFolderChildren(this.user(request), id);
+  }
+
+  @Get('folders/:id/download-zip')
+  downloadFolderZip(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Res() response: Response) {
+    const out = this.nasService.buildFolderZip(this.user(request), id);
+    response.setHeader('Content-Type', 'application/zip');
+    response.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+    response.send(out.buffer);
   }
 
   @Get('folders/:id/permissions')
@@ -503,9 +554,18 @@ export class NasController {
   async previewFile(@Req() request: AuthenticatedRequest, @Res() response: Response, @Param('id') id: string, @Query('ticket') ticket?: string) {
     const actor = await this.resolveMediaUser(request, id, ticket);
     const { file, mimeType, stream } = this.nasService.previewFile(actor, id);
-    response.setHeader('Content-Type', mimeType);
-    response.setHeader('Content-Disposition', `inline; filename="${file.name.replace(/"/g, '')}"`);
+    // HIGH (V-04): Prevent stored XSS from inline SVG / HTML / XML active content on the MyNAS origin
+    const lowerName = file.name.toLowerCase();
+    const isActiveMarkup = mimeType.includes('svg') || mimeType.includes('html') || lowerName.endsWith('.svg') || lowerName.endsWith('.html') || lowerName.endsWith('.htm');
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    if (isActiveMarkup) {
+      response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      response.setHeader('Content-Disposition', `attachment; filename="${file.name.replace(/"/g, '')}"`);
+      response.setHeader('Content-Security-Policy', 'sandbox');
+    } else {
+      response.setHeader('Content-Type', mimeType);
+      response.setHeader('Content-Disposition', `inline; filename="${file.name.replace(/"/g, '')}"`);
+    }
     stream.pipe(response);
   }
 

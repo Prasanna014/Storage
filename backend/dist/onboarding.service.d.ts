@@ -18,11 +18,17 @@ export declare class OnboardingService {
     private readonly systemRoot;
     private readonly provisioningPath;
     constructor(authService: AuthService, familyStorage: FamilyStorageService, recoveryService: RecoveryService);
+    isClaimed(): boolean;
+    getDeviceCode(): string;
+    getSetupHotspotSsid(): string;
+    assertValidSetupClaimCode(claimCode?: string): void;
     status(requestHost?: string, protocol?: string): {
         claimed: boolean;
         needsSetup: boolean;
         deviceCode: string;
         applianceName: string;
+        setupHotspotSsid: string;
+        mdnsUrl: string;
         claimCodeRequired: boolean;
         lanUrl: string;
         remoteUrl: string;
@@ -35,6 +41,8 @@ export declare class OnboardingService {
         version: number;
         deviceCode: string;
         applianceName: string;
+        setupHotspotSsid: string;
+        mdnsUrl: string;
         lanUrl: string;
         remoteUrl: string;
     };
@@ -48,10 +56,15 @@ export declare class OnboardingService {
         claimCode?: string;
     }, ipAddress: string): Promise<{
         accessToken: string;
+        refreshToken: string;
+        expiresAt: string;
         user: import("./auth.types").AuthenticatedUser;
+        deviceId: string;
+        isNewDevice: boolean;
         claimed: boolean;
         deviceCode: string;
         applianceName: string;
+        initialRecoveryCodes: string[];
     }>;
     private resolveUrls;
     private detectLanIp;

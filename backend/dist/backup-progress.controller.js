@@ -19,6 +19,8 @@ const class_validator_1 = require("class-validator");
 const auth_decorators_1 = require("./auth.decorators");
 const auth_types_1 = require("./auth.types");
 const backup_progress_service_1 = require("./backup-progress.service");
+const contacts_service_1 = require("./contacts.service");
+const nas_service_1 = require("./nas.service");
 class StartBackupRunDto {
     deviceName;
     targetFolder;
@@ -144,8 +146,12 @@ __decorate([
 ], UpdateBackupRunDto.prototype, "failedItems", void 0);
 let BackupProgressController = class BackupProgressController {
     backupProgress;
-    constructor(backupProgress) {
+    nasService;
+    contactsService;
+    constructor(backupProgress, nasService, contactsService) {
         this.backupProgress = backupProgress;
+        this.nasService = nasService;
+        this.contactsService = contactsService;
     }
     start(request, body) {
         return this.backupProgress.startRun(this.user(request), body);
@@ -158,6 +164,43 @@ let BackupProgressController = class BackupProgressController {
     }
     active(request) {
         return { activeRun: this.backupProgress.activeRun(this.user(request)) };
+    }
+    readiness(request) {
+        const actor = this.user(request);
+        const runs = this.backupProgress.listRuns(actor);
+        const latestRun = runs[0] ?? null;
+        const cleanup = this.nasService.backupCleanupSuggestions(actor);
+        const contacts = actor.role === auth_types_1.Role.TEMPORARY_USER
+            ? { totalContacts: 0, lastBackedUpAt: null, deviceName: null, snapshotCount: 0, readyForNewPhone: false }
+            : this.contactsService.summary(actor);
+        const allOwned = this.nasService.listFiles(actor).filter((f) => !f.isFolder && f.ownerId === actor.id);
+        const totalBytes = allOwned.reduce((acc, f) => acc + (f.size || 0), 0);
+        const latestBackupAt = latestRun?.finishedAt || latestRun?.updatedAt || allOwned[0]?.modifiedAt || null;
+        const hoursSinceLastBackup = latestBackupAt ? Math.round((Date.now() - new Date(latestBackupAt).getTime()) / 3600_000) : null;
+        const staleWarning = hoursSinceLastBackup !== null && hoursSinceLastBackup >= 48;
+        const gbUsed = totalBytes / 1e9;
+        const estimatedMonthlySavingsInr = gbUsed > 200 ? 650 : gbUsed > 100 ? 210 : gbUsed > 15 ? 130 : 130;
+        const mediaBackedUp = cleanup.verifiedBackedUpCount > 0;
+        const contactsBackedUp = contacts.totalContacts > 0;
+        const scorePercent = Math.min(100, (mediaBackedUp ? 55 : 0) + (contactsBackedUp ? 35 : 0) + (!staleWarning && mediaBackedUp ? 10 : 0));
+        return {
+            ready: mediaBackedUp && contactsBackedUp && !staleWarning,
+            scorePercent,
+            lastBackupAt: latestBackupAt,
+            hoursSinceLastBackup,
+            staleWarning,
+            totalOwnedFiles: allOwned.length,
+            totalOwnedBytes: totalBytes,
+            verifiedBackedUpMedia: cleanup.verifiedBackedUpCount,
+            verifiedBackedUpBytes: cleanup.totalVerifiedBackedUpBytes,
+            duplicateCount: cleanup.duplicateFileCount,
+            contactsCount: contacts.totalContacts,
+            lastContactsBackupAt: contacts.lastBackedUpAt,
+            contactsDeviceName: contacts.deviceName,
+            zeroSubscriptionFee: true,
+            estimatedMonthlySavingsInr,
+            estimatedYearlySavingsInr: estimatedMonthlySavingsInr * 12,
+        };
     }
     user(request) {
         if (!request.user)
@@ -197,9 +240,18 @@ __decorate([
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], BackupProgressController.prototype, "active", null);
+__decorate([
+    (0, common_1.Get)('readiness'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], BackupProgressController.prototype, "readiness", null);
 exports.BackupProgressController = BackupProgressController = __decorate([
     (0, common_1.Controller)('backup-progress'),
     (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN, auth_types_1.Role.FAMILY_USER, auth_types_1.Role.TEMPORARY_USER),
-    __metadata("design:paramtypes", [backup_progress_service_1.BackupProgressService])
+    __metadata("design:paramtypes", [backup_progress_service_1.BackupProgressService,
+        nas_service_1.NasService,
+        contacts_service_1.ContactsService])
 ], BackupProgressController);
 //# sourceMappingURL=backup-progress.controller.js.map

@@ -21,6 +21,7 @@ const fs_1 = require("fs");
 const path_1 = require("path");
 const auth_types_1 = require("./auth.types");
 const durable_fs_1 = require("./durable-fs");
+const totp_1 = require("./totp");
 const user_vault_service_1 = require("./user-vault.service");
 let AuthService = class AuthService {
     jwtService;
@@ -30,9 +31,17 @@ let AuthService = class AuthService {
     usersPath = (0, path_1.join)(this.root, '.mynas-users.json');
     revokedTokensPath = (0, path_1.join)(this.root, '.mynas-revoked-tokens.json');
     otpChallengesPath = (0, path_1.join)(this.systemRoot, 'otp-challenges.json');
+    activeSessionsPath = (0, path_1.join)(this.systemRoot, 'active-sessions.json');
+    trustedDevicesPath = (0, path_1.join)(this.systemRoot, 'trusted-devices.json');
+    blockedIpsPath = (0, path_1.join)(this.systemRoot, 'blocked-ips.json');
+    refreshTokensPath = (0, path_1.join)(this.systemRoot, 'refresh-tokens.json');
+    userMfaPath = (0, path_1.join)(this.systemRoot, 'user-mfa.json');
+    ownerRecoveryCodesPath = (0, path_1.join)(this.systemRoot, 'owner-recovery-codes.json');
     auditPath = (0, path_1.join)(this.root, '.mynas-auth-audit.jsonl');
     loginAttempts = new Map();
+    ipLoginAttempts = new Map();
     otpRequests = new Map();
+    lastSessionTouchMs = new Map();
     constructor(jwtService, userVault) {
         this.jwtService = jwtService;
         this.userVault = userVault;
@@ -42,26 +51,535 @@ let AuthService = class AuthService {
             this.writeJson(this.revokedTokensPath, []);
         if (!(0, fs_1.existsSync)(this.otpChallengesPath))
             this.writeJson(this.otpChallengesPath, []);
+        if (!(0, fs_1.existsSync)(this.activeSessionsPath))
+            this.writeJson(this.activeSessionsPath, []);
+        if (!(0, fs_1.existsSync)(this.trustedDevicesPath))
+            this.writeJson(this.trustedDevicesPath, []);
+        if (!(0, fs_1.existsSync)(this.blockedIpsPath))
+            this.writeJson(this.blockedIpsPath, []);
+        if (!(0, fs_1.existsSync)(this.refreshTokensPath))
+            this.writeJson(this.refreshTokensPath, []);
+        if (!(0, fs_1.existsSync)(this.userMfaPath))
+            this.writeJson(this.userMfaPath, []);
+        if (!(0, fs_1.existsSync)(this.ownerRecoveryCodesPath))
+            this.writeJson(this.ownerRecoveryCodesPath, []);
     }
     async onModuleInit() {
         await this.ensureUserStore();
     }
-    async login(username, password, ipAddress) {
+    async login(username, password, ipAddress, userAgent = 'Unknown Device', mfaCode, options) {
         const normalized = username.trim().toLowerCase();
+        this.assertIpNotBlocked(ipAddress);
         this.checkRateLimit(this.loginAttempts, `${ipAddress}:${normalized}`, 5);
+        this.checkRateLimit(this.ipLoginAttempts, ipAddress, 15);
         const user = this.findByIdentifier(normalized);
         const validPassword = user && user.passwordHash.startsWith('$argon2id$') && await argon2.verify(user.passwordHash, password);
         if (!user || !validPassword) {
             this.recordAttempt(this.loginAttempts, `${ipAddress}:${normalized}`);
+            const ipCount = this.recordAttempt(this.ipLoginAttempts, ipAddress);
             this.audit('auth.login_failed', normalized || 'unknown', ipAddress, 'denied');
+            if (ipCount >= 10 && !this.hasActiveAdminSessionFromIp(ipAddress)) {
+                this.blockIp(ipAddress, `Automated block after ${ipCount} failed login attempts in 15 minutes`, 15, true);
+            }
             throw new common_1.UnauthorizedException('Invalid username or password');
         }
         this.loginAttempts.delete(`${ipAddress}:${normalized}`);
         this.assertUserActive(user);
+        if (process.env.MYNAS_REQUIRE_APPROVED_DEVICE === 'true' && !options?.skipApprovedDeviceGate) {
+            this.audit('guardian.unknown_device_denied', user.id, ipAddress, `passwordLoginBlocked=true;ua=${userAgent.slice(0, 80)}`);
+            throw new common_1.ForbiddenException('DEVICE_APPROVAL_REQUIRED: Unapproved devices are denied by default. Pair this device via Device Guardian QR enrollment and wait for Owner approval.');
+        }
+        this.assertMfaVerifiedIfEnabled(user.id, mfaCode, ipAddress);
         this.userVault?.onUserPasswordVerified(user.id, user.username, password);
-        const accessToken = await this.issueAccessToken(user);
-        this.audit('auth.login_succeeded', user.id, ipAddress, 'success');
-        return { accessToken, user: this.toPublicUser(user) };
+        const { accessToken, jti, expiresAt } = await this.issueAccessToken(user);
+        const device = this.recordDeviceAndSession(user, jti, expiresAt, ipAddress, userAgent);
+        const refresh = this.createRefreshToken(user, null, device.deviceName);
+        this.audit('auth.login_succeeded', user.id, ipAddress, `success;device=${device.deviceName};newDevice=${device.isNew}`);
+        return {
+            accessToken,
+            refreshToken: refresh.rawToken,
+            expiresAt,
+            user: this.toPublicUser(user),
+            deviceId: device.record.id,
+            isNewDevice: device.isNew,
+        };
+    }
+    async verifyCredentialsForPairing(username, password, ipAddress, mfaCode) {
+        const normalized = username.trim().toLowerCase();
+        this.assertIpNotBlocked(ipAddress);
+        this.checkRateLimit(this.loginAttempts, `pair:${ipAddress}:${normalized}`, 5);
+        this.checkRateLimit(this.ipLoginAttempts, ipAddress, 15);
+        const user = this.findByIdentifier(normalized);
+        const validPassword = user && user.passwordHash.startsWith('$argon2id$') && await argon2.verify(user.passwordHash, password);
+        if (!user || !validPassword) {
+            this.recordAttempt(this.loginAttempts, `pair:${ipAddress}:${normalized}`);
+            this.recordAttempt(this.ipLoginAttempts, ipAddress);
+            this.audit('auth.pairing_credentials_failed', normalized || 'unknown', ipAddress, 'denied');
+            throw new common_1.UnauthorizedException('Invalid username or password');
+        }
+        this.loginAttempts.delete(`pair:${ipAddress}:${normalized}`);
+        this.assertUserActive(user);
+        this.assertMfaVerifiedIfEnabled(user.id, mfaCode, ipAddress);
+        this.userVault?.onUserPasswordVerified(user.id, user.username, password);
+        return this.toPublicUser(user);
+    }
+    async issueDeviceBoundTokens(userId, deviceId, deviceName, ipAddress, userAgent = 'Approved Device', mfaCode, skipMfaCheck = false) {
+        this.assertIpNotBlocked(ipAddress);
+        const user = this.readUsers().find((u) => u.id === userId);
+        if (!user)
+            throw new common_1.UnauthorizedException('Account is unavailable');
+        this.assertUserActive(user);
+        if (!skipMfaCheck) {
+            this.assertMfaVerifiedIfEnabled(user.id, mfaCode, ipAddress);
+        }
+        const { accessToken, jti, expiresAt } = await this.issueAccessToken(user, deviceId, '15m', 15 * 60_000);
+        const refresh = this.createRefreshToken(user, deviceId, deviceName);
+        const now = new Date().toISOString();
+        const liveSessions = this.readActiveSessions()
+            .filter((s) => new Date(s.expiresAt).getTime() > Date.now())
+            .slice(0, 199);
+        const session = {
+            jti,
+            userId: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            role: user.role,
+            ipAddress,
+            userAgent: (userAgent || 'Approved Device').slice(0, 220),
+            deviceId,
+            deviceName,
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt,
+        };
+        this.writeJson(this.activeSessionsPath, [session, ...liveSessions]);
+        this.audit('auth.device_token_issued', user.id, ipAddress, `deviceId=${deviceId};device=${deviceName}`);
+        return {
+            accessToken,
+            refreshToken: refresh.rawToken,
+            expiresAt,
+            user: this.toPublicUser(user),
+            deviceId,
+        };
+    }
+    async rotateRefreshToken(rawRefreshToken, ipAddress, userAgent = 'Unknown Device', verifyDeviceApproved) {
+        this.assertIpNotBlocked(ipAddress);
+        if (!rawRefreshToken || rawRefreshToken.length < 24) {
+            throw new common_1.UnauthorizedException('Invalid refresh token');
+        }
+        const tokenHash = (0, crypto_1.createHash)('sha256').update(rawRefreshToken, 'utf8').digest('hex');
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const tokens = this.readRefreshTokens().filter((t) => new Date(t.expiresAt).getTime() > nowMs - 24 * 3600_000);
+        const record = tokens.find((t) => t.tokenHash === tokenHash);
+        if (!record) {
+            this.audit('auth.refresh_failed', 'unknown', ipAddress, 'reason=not_found');
+            throw new common_1.UnauthorizedException('Invalid or expired refresh token');
+        }
+        if (record.usedAt) {
+            for (const item of tokens) {
+                if (item.familyId === record.familyId)
+                    item.revokedAt = nowIso;
+            }
+            this.writeJson(this.refreshTokensPath, tokens);
+            if (record.deviceId) {
+                this.revokeDeviceTokens(record.deviceId, 'security-agent', ipAddress, 'refresh_token_reuse_detected');
+            }
+            else {
+                this.revokeUserSessions(record.userId);
+            }
+            this.audit('auth.refresh_token_reuse_detected', record.userId, ipAddress, `family=${record.familyId};deviceId=${record.deviceId ?? 'none'}`);
+            throw new common_1.UnauthorizedException('Refresh token reuse detected. Session family has been revoked for security.');
+        }
+        if (record.revokedAt || new Date(record.expiresAt).getTime() <= nowMs) {
+            this.audit('auth.refresh_failed', record.userId, ipAddress, 'reason=revoked_or_expired');
+            throw new common_1.UnauthorizedException('Refresh token is revoked or expired');
+        }
+        const user = this.readUsers().find((u) => u.id === record.userId);
+        if (!user || (user.sessionVersion ?? 0) !== record.sessionVersion) {
+            record.revokedAt = nowIso;
+            this.writeJson(this.refreshTokensPath, tokens);
+            throw new common_1.UnauthorizedException('Session has been invalidated');
+        }
+        this.assertUserActive(user);
+        if (record.deviceId && verifyDeviceApproved) {
+            verifyDeviceApproved(record.deviceId, user.id, ipAddress);
+        }
+        record.usedAt = nowIso;
+        this.writeJson(this.refreshTokensPath, tokens);
+        const isDeviceBound = Boolean(record.deviceId);
+        const { accessToken, jti, expiresAt } = await this.issueAccessToken(user, record.deviceId ?? undefined, isDeviceBound ? '15m' : '1h', isDeviceBound ? 15 * 60_000 : 60 * 60_000);
+        const nextRefresh = this.createRefreshToken(user, record.deviceId, record.deviceName, record.familyId);
+        const liveSessions = this.readActiveSessions()
+            .filter((s) => new Date(s.expiresAt).getTime() > nowMs)
+            .slice(0, 199);
+        const session = {
+            jti,
+            userId: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            role: user.role,
+            ipAddress,
+            userAgent: (userAgent || record.deviceName).slice(0, 220),
+            deviceId: record.deviceId ?? (0, crypto_1.createHash)('sha256').update(`${user.id}|${userAgent}`).digest('hex').slice(0, 24),
+            deviceName: record.deviceName,
+            createdAt: nowIso,
+            lastSeenAt: nowIso,
+            expiresAt,
+        };
+        this.writeJson(this.activeSessionsPath, [session, ...liveSessions]);
+        this.audit('auth.refresh_rotated', user.id, ipAddress, `family=${record.familyId};deviceId=${record.deviceId ?? 'legacy'}`);
+        return {
+            accessToken,
+            refreshToken: nextRefresh.rawToken,
+            expiresAt,
+            user: this.toPublicUser(user),
+            deviceId: record.deviceId,
+        };
+    }
+    revokeDeviceTokens(deviceId, actorId, ipAddress, reason = 'device_revoked') {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const sessions = this.readActiveSessions();
+        const doomedSessions = sessions.filter((s) => s.deviceId === deviceId);
+        if (doomedSessions.length > 0) {
+            const revoked = this.readJson(this.revokedTokensPath).filter((t) => new Date(t.expiresAt).getTime() > nowMs);
+            for (const s of doomedSessions) {
+                revoked.push({ jti: s.jti, expiresAt: s.expiresAt });
+            }
+            this.writeJson(this.revokedTokensPath, revoked);
+            this.writeJson(this.activeSessionsPath, sessions.filter((s) => s.deviceId !== deviceId));
+        }
+        const refreshTokens = this.readRefreshTokens();
+        let revokedRefreshCount = 0;
+        for (const rt of refreshTokens) {
+            if (rt.deviceId === deviceId && !rt.revokedAt) {
+                rt.revokedAt = nowIso;
+                revokedRefreshCount += 1;
+            }
+        }
+        if (revokedRefreshCount > 0) {
+            this.writeJson(this.refreshTokensPath, refreshTokens);
+        }
+        this.audit('auth.device_tokens_revoked', actorId, ipAddress, `deviceId=${deviceId};sessions=${doomedSessions.length};refreshTokens=${revokedRefreshCount};reason=${reason}`);
+        return { terminatedSessions: doomedSessions.length, revokedRefreshTokens: revokedRefreshCount };
+    }
+    getMfaStatus(userId) {
+        const rec = this.readUserMfa().find((m) => m.userId === userId);
+        return {
+            enabled: Boolean(rec?.enabled),
+            pendingSetup: Boolean(rec && !rec.enabled),
+            enabledAt: rec?.enabledAt ?? null,
+            remainingRecoveryCodes: rec?.recoveryCodeHashes?.length ?? 0,
+        };
+    }
+    setupMfa(userId, ipAddress) {
+        const user = this.readUsers().find((u) => u.id === userId);
+        if (!user)
+            throw new common_1.NotFoundException('User not found');
+        const secretBase32 = (0, totp_1.generateTotpSecret)();
+        const recoveryCodes = (0, totp_1.generateRecoveryCodes)(8);
+        const recoveryCodeHashes = recoveryCodes.map((c) => (0, crypto_1.createHash)('sha256').update(c.toUpperCase(), 'utf8').digest('hex'));
+        const secretEnc = this.encryptMfaSecret(secretBase32);
+        const records = this.readUserMfa().filter((m) => m.userId !== userId);
+        records.push({
+            userId,
+            enabled: false,
+            secretEnc,
+            recoveryCodeHashes,
+            setupAt: new Date().toISOString(),
+            enabledAt: null,
+        });
+        this.writeJson(this.userMfaPath, records);
+        this.audit('auth.mfa_setup_initiated', userId, ipAddress, 'pending_verification');
+        return {
+            secretBase32,
+            otpauthUri: (0, totp_1.buildOtpAuthUri)(user.username, 'MyNAS', secretBase32),
+            recoveryCodes,
+            message: 'Scan the QR / enter secret in your authenticator app, save recovery codes offline, then verify a 6-digit code to enable MFA.',
+        };
+    }
+    enableMfa(userId, code, ipAddress) {
+        const records = this.readUserMfa();
+        const rec = records.find((m) => m.userId === userId);
+        if (!rec)
+            throw new common_1.BadRequestException('Start MFA setup first before verifying');
+        const secretBase32 = this.decryptMfaSecret(rec.secretEnc);
+        if (!(0, totp_1.verifyTotpCode)(secretBase32, code, 1)) {
+            this.audit('auth.mfa_enable_failed', userId, ipAddress, 'invalid_code');
+            throw new common_1.UnauthorizedException('Invalid 6-digit Authenticator code');
+        }
+        rec.enabled = true;
+        rec.enabledAt = new Date().toISOString();
+        this.writeJson(this.userMfaPath, records);
+        this.audit('auth.mfa_enabled', userId, ipAddress, 'totp_active');
+        return { enabled: true, enabledAt: rec.enabledAt, remainingRecoveryCodes: rec.recoveryCodeHashes.length };
+    }
+    async disableMfa(userId, currentPassword, code, ipAddress) {
+        const ok = await this.verifyUserPassword(userId, currentPassword, ipAddress, 'mfa-disable');
+        if (!ok)
+            throw new common_1.UnauthorizedException('Current password is incorrect');
+        this.assertMfaVerifiedIfEnabled(userId, code, ipAddress);
+        const records = this.readUserMfa().filter((m) => m.userId !== userId);
+        this.writeJson(this.userMfaPath, records);
+        this.audit('auth.mfa_disabled', userId, ipAddress, 'owner_verified');
+        return { enabled: false };
+    }
+    getOwnerRecoveryCodesStatus(userId) {
+        const rec = this.readOwnerRecoveryCodes().find((r) => r.userId === userId);
+        if (!rec) {
+            return {
+                initialized: false,
+                remainingCount: 0,
+                totalIssued: 8,
+                usedCount: 0,
+                acknowledged: false,
+                mustShowInitialSetup: true,
+                reminderLevel: 'initial_setup',
+                mandatoryRegenerate: false,
+                generatedAt: null,
+                lastUsedAt: null,
+            };
+        }
+        const remainingCount = rec.codeHashes.length;
+        const mandatoryRegenerate = remainingCount <= 1;
+        const reminderLevel = mandatoryRegenerate
+            ? 'mandatory_regenerate'
+            : remainingCount <= 2
+                ? 'low_2_left'
+                : !rec.acknowledged
+                    ? 'initial_setup'
+                    : 'none';
+        return {
+            initialized: true,
+            remainingCount,
+            totalIssued: rec.totalIssued,
+            usedCount: rec.usedCount,
+            acknowledged: rec.acknowledged,
+            mustShowInitialSetup: !rec.acknowledged,
+            reminderLevel,
+            mandatoryRegenerate,
+            generatedAt: rec.generatedAt,
+            lastUsedAt: rec.lastUsedAt,
+        };
+    }
+    isMandatoryRecoveryRegenerationRequired(userId) {
+        const rec = this.readOwnerRecoveryCodes().find((r) => r.userId === userId);
+        return Boolean(rec && rec.codeHashes.length <= 1);
+    }
+    generateOwnerRecoveryCodes(userId, ipAddress, reason = 'owner_generated') {
+        const user = this.readUsers().find((u) => u.id === userId);
+        if (!user)
+            throw new common_1.NotFoundException('User not found');
+        if (user.role !== auth_types_1.Role.ADMIN) {
+            throw new common_1.ForbiddenException('Offline Emergency Recovery Codes are issued strictly for the Family Admin (Owner)');
+        }
+        const codes = (0, totp_1.generateRecoveryCodes)(8);
+        const codeHashes = codes.map((c) => (0, crypto_1.createHash)('sha256').update(this.normalizeRecoveryCode(c), 'utf8').digest('hex'));
+        const now = new Date().toISOString();
+        const record = {
+            userId: user.id,
+            codeHashes,
+            totalIssued: 8,
+            usedCount: 0,
+            acknowledged: false,
+            generatedAt: now,
+            lastUsedAt: null,
+        };
+        const others = this.readOwnerRecoveryCodes().filter((r) => r.userId !== user.id);
+        this.writeJson(this.ownerRecoveryCodesPath, [record, ...others]);
+        this.audit('auth.owner_recovery_codes_generated', user.id, ipAddress, `reason=${reason};issued=8`);
+        return {
+            codes,
+            remainingCount: 8,
+            totalIssued: 8,
+            usedCount: 0,
+            acknowledged: false,
+            generatedAt: now,
+        };
+    }
+    acknowledgeOwnerRecoveryCodes(userId, ipAddress) {
+        const records = this.readOwnerRecoveryCodes();
+        const rec = records.find((r) => r.userId === userId);
+        if (!rec)
+            throw new common_1.BadRequestException('Generate your 8 Emergency Recovery Codes first');
+        if (rec.codeHashes.length <= 1) {
+            throw new common_1.ForbiddenException('RECOVERY_CODES_REGENERATION_REQUIRED: You must regenerate a fresh set of 8 codes before continuing');
+        }
+        rec.acknowledged = true;
+        this.writeJson(this.ownerRecoveryCodesPath, records);
+        this.audit('auth.owner_recovery_codes_acknowledged', userId, ipAddress, `remaining=${rec.codeHashes.length}`);
+        return this.getOwnerRecoveryCodesStatus(userId);
+    }
+    async resetOwnerPasswordWithRecoveryCode(identifier, recoveryCode, newPassword, ipAddress) {
+        const normalized = identifier.trim().toLowerCase();
+        if (!normalized)
+            throw new common_1.BadRequestException('Admin username is required');
+        if (newPassword.length < 12)
+            throw new common_1.BadRequestException('New password must be at least 12 characters');
+        this.assertIpNotBlocked(ipAddress);
+        this.checkRateLimit(this.loginAttempts, `rec:${ipAddress}:${normalized}`, 5);
+        this.checkRateLimit(this.ipLoginAttempts, ipAddress, 15);
+        const users = this.readUsers();
+        const user = users.find((candidate) => candidate.username.toLowerCase() === normalized);
+        if (!user || user.role !== auth_types_1.Role.ADMIN) {
+            this.recordAttempt(this.loginAttempts, `rec:${ipAddress}:${normalized}`);
+            this.recordAttempt(this.ipLoginAttempts, ipAddress);
+            this.audit('auth.recovery_reset_failed', normalized, ipAddress, 'reason=not_admin_or_missing');
+            throw new common_1.UnauthorizedException('Invalid Family Admin username or Emergency Recovery Code');
+        }
+        this.assertUserActive(user);
+        const records = this.readOwnerRecoveryCodes();
+        const rec = records.find((r) => r.userId === user.id);
+        const cleaned = this.normalizeRecoveryCode(recoveryCode);
+        if (!rec || rec.codeHashes.length === 0 || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(cleaned)) {
+            this.recordAttempt(this.loginAttempts, `rec:${ipAddress}:${normalized}`);
+            this.recordAttempt(this.ipLoginAttempts, ipAddress);
+            this.audit('auth.recovery_reset_failed', user.id, ipAddress, 'reason=invalid_format_or_empty');
+            throw new common_1.UnauthorizedException('Invalid Family Admin username or Emergency Recovery Code');
+        }
+        const providedHash = (0, crypto_1.createHash)('sha256').update(cleaned, 'utf8').digest('hex');
+        const matchIdx = rec.codeHashes.findIndex((h) => {
+            const a = Buffer.from(h, 'hex');
+            const b = Buffer.from(providedHash, 'hex');
+            return a.length === b.length && (0, crypto_1.timingSafeEqual)(a, b);
+        });
+        if (matchIdx === -1) {
+            this.recordAttempt(this.loginAttempts, `rec:${ipAddress}:${normalized}`);
+            this.recordAttempt(this.ipLoginAttempts, ipAddress);
+            this.audit('auth.recovery_reset_failed', user.id, ipAddress, 'reason=code_mismatch');
+            throw new common_1.UnauthorizedException('Invalid or already-used Emergency Recovery Code');
+        }
+        this.loginAttempts.delete(`rec:${ipAddress}:${normalized}`);
+        rec.codeHashes.splice(matchIdx, 1);
+        rec.usedCount += 1;
+        rec.lastUsedAt = new Date().toISOString();
+        this.writeJson(this.ownerRecoveryCodesPath, records);
+        user.passwordHash = await argon2.hash(newPassword, { type: argon2.argon2id });
+        user.passwordSetupRequired = false;
+        user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+        this.writeJson(this.usersPath, users);
+        this.revokeUserSessions(user.id);
+        this.userVault?.syncPasswordWrap(user.id, user.username, newPassword);
+        const remainingCount = rec.codeHashes.length;
+        this.audit('auth.password_reset_recovery_code', user.id, ipAddress, `remainingCodes=${remainingCount};usedCount=${rec.usedCount};sessionsRevoked=true`);
+        return {
+            reset: true,
+            remainingCount,
+            usedCount: rec.usedCount,
+            reminderLevel: remainingCount <= 1 ? 'mandatory_regenerate' : remainingCount <= 2 ? 'low_2_left' : 'none',
+            mandatoryRegenerate: remainingCount <= 1,
+            message: remainingCount <= 1
+                ? `Password reset! WARNING: Only ${remainingCount} Emergency Recovery Code remaining — you will be required to regenerate 8 new codes immediately upon signing in.`
+                : remainingCount <= 2
+                    ? `Password reset! Reminder: Only ${remainingCount} Emergency Recovery Codes left — please regenerate a fresh set of 8 codes in Device Guardian.`
+                    : `Password reset successfully! ${remainingCount} of 8 Emergency Recovery Codes remaining.`,
+        };
+    }
+    normalizeRecoveryCode(raw) {
+        const alnum = (raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (alnum.length === 8)
+            return `${alnum.slice(0, 4)}-${alnum.slice(4, 8)}`;
+        return (raw || '').trim().toUpperCase();
+    }
+    assertMfaVerifiedIfEnabled(userId, code, ipAddress) {
+        const records = this.readUserMfa();
+        const rec = records.find((m) => m.userId === userId && m.enabled);
+        if (!rec)
+            return;
+        const provided = (code ?? '').trim();
+        if (!provided) {
+            this.audit('auth.mfa_required', userId, ipAddress, 'missing_code');
+            throw new common_1.UnauthorizedException('MFA_REQUIRED: Enter your 6-digit Authenticator code or an 8-character recovery code');
+        }
+        const secretBase32 = this.decryptMfaSecret(rec.secretEnc);
+        if ((0, totp_1.verifyTotpCode)(secretBase32, provided, 1)) {
+            return;
+        }
+        const normalizedRecovery = provided.toUpperCase();
+        const providedHash = (0, crypto_1.createHash)('sha256').update(normalizedRecovery, 'utf8').digest('hex');
+        const idx = rec.recoveryCodeHashes.findIndex((h) => {
+            const a = Buffer.from(h, 'hex');
+            const b = Buffer.from(providedHash, 'hex');
+            return a.length === b.length && (0, crypto_1.timingSafeEqual)(a, b);
+        });
+        if (idx !== -1) {
+            rec.recoveryCodeHashes.splice(idx, 1);
+            this.writeJson(this.userMfaPath, records);
+            this.audit('auth.mfa_recovery_code_used', userId, ipAddress, `remaining=${rec.recoveryCodeHashes.length}`);
+            return;
+        }
+        this.audit('auth.mfa_failed', userId, ipAddress, 'invalid_code');
+        throw new common_1.UnauthorizedException('Invalid MFA Authenticator code or recovery code');
+    }
+    mfaEncryptionKey() {
+        const material = process.env.MYNAS_MFA_KEY || process.env.JWT_SECRET || 'mynas-local-mfa-fallback-key';
+        return (0, crypto_1.createHash)('sha256').update(`mynas-mfa-v1:${material}`, 'utf8').digest();
+    }
+    encryptMfaSecret(plain) {
+        const iv = (0, crypto_1.randomBytes)(12);
+        const cipher = (0, crypto_1.createCipheriv)('aes-256-gcm', this.mfaEncryptionKey(), iv);
+        const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+        return { iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex'), ciphertext: enc.toString('hex') };
+    }
+    decryptMfaSecret(enc) {
+        const decipher = (0, crypto_1.createDecipheriv)('aes-256-gcm', this.mfaEncryptionKey(), Buffer.from(enc.iv, 'hex'));
+        decipher.setAuthTag(Buffer.from(enc.tag, 'hex'));
+        return Buffer.concat([decipher.update(Buffer.from(enc.ciphertext, 'hex')), decipher.final()]).toString('utf8');
+    }
+    createRefreshToken(user, deviceId, deviceName, familyId) {
+        const rawToken = (0, crypto_1.randomBytes)(36).toString('base64url');
+        const tokenHash = (0, crypto_1.createHash)('sha256').update(rawToken, 'utf8').digest('hex');
+        const now = Date.now();
+        const record = {
+            id: crypto.randomUUID(),
+            familyId: familyId ?? crypto.randomUUID(),
+            tokenHash,
+            userId: user.id,
+            deviceId,
+            deviceName,
+            sessionVersion: user.sessionVersion ?? 0,
+            createdAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + 14 * 86400_000).toISOString(),
+            usedAt: null,
+            revokedAt: null,
+        };
+        const existing = this.readRefreshTokens()
+            .filter((t) => new Date(t.expiresAt).getTime() > now - 86400_000)
+            .slice(0, 499);
+        this.writeJson(this.refreshTokensPath, [record, ...existing]);
+        return { rawToken, record };
+    }
+    revokeUserSessions(userId) {
+        const nowMs = Date.now();
+        const sessions = this.readActiveSessions();
+        const doomed = sessions.filter((s) => s.userId === userId);
+        if (doomed.length > 0) {
+            const revoked = this.readJson(this.revokedTokensPath).filter((t) => new Date(t.expiresAt).getTime() > nowMs);
+            for (const s of doomed)
+                revoked.push({ jti: s.jti, expiresAt: s.expiresAt });
+            this.writeJson(this.revokedTokensPath, revoked);
+            this.writeJson(this.activeSessionsPath, sessions.filter((s) => s.userId !== userId));
+        }
+    }
+    async verifyUserPassword(userId, password, ipAddress, reason = 'reauth') {
+        this.checkRateLimit(this.loginAttempts, `reauth:${ipAddress}:${userId}`, 5);
+        const user = this.readUsers().find((candidate) => candidate.id === userId);
+        const valid = Boolean(user && user.passwordHash.startsWith('$argon2id$') && await argon2.verify(user.passwordHash, password));
+        if (!valid) {
+            this.recordAttempt(this.loginAttempts, `reauth:${ipAddress}:${userId}`);
+            this.audit('auth.reauth_failed', userId, ipAddress, reason);
+            return false;
+        }
+        this.loginAttempts.delete(`reauth:${ipAddress}:${userId}`);
+        return true;
+    }
+    verifyPinResetOtp(userId, challengeId, code, ipAddress) {
+        const user = this.consumeOtpChallenge(challengeId, code, 'PIN_RESET', ipAddress);
+        if (user.id !== userId) {
+            throw new common_1.ForbiddenException('OTP challenge does not belong to your account');
+        }
+        return true;
     }
     async requestOtp(identifier, purpose, ipAddress) {
         const normalized = identifier.trim().toLowerCase();
@@ -143,12 +661,19 @@ let AuthService = class AuthService {
             ...(deliveryMode === 'local-dev' ? { devCode: code } : {}),
         };
     }
-    async verifyOtpLogin(challengeId, code, ipAddress) {
+    async verifyOtpLogin(challengeId, code, ipAddress, userAgent = 'Unknown Device') {
+        this.assertIpNotBlocked(ipAddress);
+        if (process.env.MYNAS_REQUIRE_APPROVED_DEVICE === 'true') {
+            this.audit('guardian.unknown_device_denied', 'otp-login', ipAddress, 'otpLoginBlockedByDeviceGuardian=true');
+            throw new common_1.ForbiddenException('DEVICE_APPROVAL_REQUIRED: Unapproved devices must pair and receive Owner approval in Device Guardian');
+        }
         const user = this.consumeOtpChallenge(challengeId, code, 'LOGIN', ipAddress);
         this.assertUserActive(user);
-        const accessToken = await this.issueAccessToken(user);
-        this.audit('auth.login_succeeded', user.id, ipAddress, 'method=otp');
-        return { accessToken, user: this.toPublicUser(user) };
+        const { accessToken, jti, expiresAt } = await this.issueAccessToken(user);
+        const device = this.recordDeviceAndSession(user, jti, expiresAt, ipAddress, userAgent);
+        const refresh = this.createRefreshToken(user, null, device.deviceName);
+        this.audit('auth.login_succeeded', user.id, ipAddress, `method=otp;device=${device.deviceName};newDevice=${device.isNew}`);
+        return { accessToken, refreshToken: refresh.rawToken, expiresAt, user: this.toPublicUser(user), deviceId: device.record.id, isNewDevice: device.isNew };
     }
     async confirmPasswordResetWithOtp(challengeId, code, newPassword, ipAddress) {
         if (newPassword.length < 12)
@@ -196,7 +721,119 @@ let AuthService = class AuthService {
         if ((payload.sv ?? 0) !== (user.sessionVersion ?? 0))
             throw new common_1.UnauthorizedException('Session is invalid');
         this.assertUserActive(user);
+        this.touchSessionThrottled(payload.jti);
         return this.toPublicUser(user);
+    }
+    listActiveSessions(actor, includeAllForAdmin = false) {
+        const now = Date.now();
+        const revoked = new Set(this.readJson(this.revokedTokensPath).map((t) => t.jti));
+        const usersById = new Map(this.readUsers().map((u) => [u.id, u]));
+        const live = this.readActiveSessions().filter((s) => {
+            if (new Date(s.expiresAt).getTime() <= now || revoked.has(s.jti))
+                return false;
+            const u = usersById.get(s.userId);
+            return Boolean(u && u.enabled && (!u.expiresAt || new Date(u.expiresAt).getTime() > now));
+        });
+        if (includeAllForAdmin && actor.role === auth_types_1.Role.ADMIN)
+            return live;
+        return live.filter((s) => s.userId === actor.id);
+    }
+    terminateSession(actor, jti, ipAddress) {
+        const sessions = this.readActiveSessions();
+        const target = sessions.find((s) => s.jti === jti);
+        if (!target)
+            throw new common_1.NotFoundException('Active session not found');
+        if (actor.role !== auth_types_1.Role.ADMIN && target.userId !== actor.id) {
+            throw new common_1.ForbiddenException('You can only terminate your own sessions');
+        }
+        const revokedTokens = this.readJson(this.revokedTokensPath).filter((t) => new Date(t.expiresAt).getTime() > Date.now());
+        revokedTokens.push({ jti: target.jti, expiresAt: target.expiresAt });
+        this.writeJson(this.revokedTokensPath, revokedTokens);
+        this.writeJson(this.activeSessionsPath, sessions.filter((s) => s.jti !== jti));
+        this.audit('auth.session_terminated', actor.id, ipAddress, `targetUser=${target.userId};device=${target.deviceName};jti=${jti.slice(0, 8)}`);
+        return { terminated: true, jti };
+    }
+    listDevices(actor, includeAllForAdmin = false) {
+        const all = this.readTrustedDevices();
+        if (includeAllForAdmin && actor.role === auth_types_1.Role.ADMIN)
+            return all;
+        return all.filter((d) => d.userId === actor.id);
+    }
+    setDeviceTrust(actor, deviceId, trusted, ipAddress) {
+        const devices = this.readTrustedDevices();
+        const target = devices.find((d) => d.id === deviceId);
+        if (!target)
+            throw new common_1.NotFoundException('Registered device not found');
+        if (actor.role !== auth_types_1.Role.ADMIN && target.userId !== actor.id) {
+            throw new common_1.ForbiddenException('You can only manage your own devices');
+        }
+        target.trusted = trusted;
+        this.writeJson(this.trustedDevicesPath, devices);
+        this.audit(trusted ? 'auth.device_trusted' : 'auth.device_untrusted', actor.id, ipAddress, `device=${target.deviceName};owner=${target.userId}`);
+        return target;
+    }
+    removeDevice(actor, deviceId, ipAddress) {
+        const devices = this.readTrustedDevices();
+        const target = devices.find((d) => d.id === deviceId);
+        if (!target)
+            throw new common_1.NotFoundException('Registered device not found');
+        if (actor.role !== auth_types_1.Role.ADMIN && target.userId !== actor.id) {
+            throw new common_1.ForbiddenException('You can only remove your own devices');
+        }
+        this.writeJson(this.trustedDevicesPath, devices.filter((d) => d.id !== deviceId));
+        const sessions = this.readActiveSessions();
+        const doomed = sessions.filter((s) => s.deviceId === deviceId);
+        if (doomed.length) {
+            const revoked = this.readJson(this.revokedTokensPath).filter((t) => new Date(t.expiresAt).getTime() > Date.now());
+            for (const s of doomed)
+                revoked.push({ jti: s.jti, expiresAt: s.expiresAt });
+            this.writeJson(this.revokedTokensPath, revoked);
+            this.writeJson(this.activeSessionsPath, sessions.filter((s) => s.deviceId !== deviceId));
+        }
+        this.audit('auth.device_removed', actor.id, ipAddress, `device=${target.deviceName};terminatedSessions=${doomed.length}`);
+    }
+    listBlockedIps() {
+        const now = Date.now();
+        return this.readBlockedIps().filter((entry) => new Date(entry.expiresAt).getTime() > now);
+    }
+    blockIp(ipAddress, reason, durationMinutes = 15, automated = true) {
+        if (!ipAddress || ipAddress === 'unknown') {
+            throw new common_1.BadRequestException('Valid IP address is required');
+        }
+        const now = Date.now();
+        const active = this.readBlockedIps().filter((entry) => new Date(entry.expiresAt).getTime() > now && entry.ipAddress !== ipAddress);
+        const record = {
+            ipAddress,
+            reason: reason.slice(0, 200),
+            blockedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + durationMinutes * 60_000).toISOString(),
+            automated,
+        };
+        this.writeJson(this.blockedIpsPath, [record, ...active]);
+        this.audit('security.ip_blocked', automated ? 'security-agent' : 'admin', ipAddress, `${record.reason} (${durationMinutes}m)`);
+        return record;
+    }
+    unblockIp(ipAddress, actorId) {
+        const existing = this.readBlockedIps();
+        const next = existing.filter((entry) => entry.ipAddress !== ipAddress);
+        this.writeJson(this.blockedIpsPath, next);
+        this.ipLoginAttempts.delete(ipAddress);
+        for (const key of [...this.loginAttempts.keys()]) {
+            if (key.startsWith(`${ipAddress}:`))
+                this.loginAttempts.delete(key);
+        }
+        this.audit('security.ip_unblocked', actorId, ipAddress, 'manual-override');
+        return { unblocked: true, ipAddress };
+    }
+    assertIpNotBlocked(ipAddress) {
+        const active = this.listBlockedIps().find((entry) => entry.ipAddress === ipAddress);
+        if (active) {
+            throw new common_1.HttpException(`Access from this IP is temporarily blocked due to repeated failed attempts until ${active.expiresAt}. Owner can unblock in Security Dashboard.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+        }
+    }
+    hasActiveAdminSessionFromIp(ipAddress) {
+        const now = Date.now();
+        return this.readActiveSessions().some((s) => s.role === auth_types_1.Role.ADMIN && s.ipAddress === ipAddress && new Date(s.expiresAt).getTime() > now);
     }
     listUsers() {
         return this.readUsers().map((user) => this.toManagedUser(user));
@@ -446,11 +1083,108 @@ let AuthService = class AuthService {
         const revokedTokens = this.readJson(this.revokedTokensPath).filter((token) => new Date(token.expiresAt).getTime() > Date.now());
         revokedTokens.push({ jti, expiresAt: new Date(expiresAt * 1000).toISOString() });
         this.writeJson(this.revokedTokensPath, revokedTokens);
+        const sessions = this.readActiveSessions().filter((s) => s.jti !== jti);
+        this.writeJson(this.activeSessionsPath, sessions);
         this.audit('auth.logout', userId, ipAddress, 'success');
     }
-    async issueAccessToken(user) {
+    async issueAccessToken(user, deviceId, expiresIn = '1h', ttlMs = 60 * 60 * 1000) {
         const jti = crypto.randomUUID();
-        return this.jwtService.signAsync({ sub: user.id, username: user.username, role: user.role, jti, sv: user.sessionVersion ?? 0 });
+        const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+        const accessToken = await this.jwtService.signAsync({
+            type: 'access',
+            sub: user.id,
+            username: user.username,
+            role: user.role,
+            jti,
+            sv: user.sessionVersion ?? 0,
+            ...(deviceId ? { did: deviceId } : {}),
+        }, { expiresIn });
+        return { accessToken, jti, expiresAt };
+    }
+    parseFriendlyDeviceName(userAgent) {
+        const ua = (userAgent || '').trim();
+        if (!ua || ua === 'Unknown Device')
+            return 'API / Unknown Client';
+        const os = /iPhone/i.test(ua) ? 'iPhone'
+            : /iPad/i.test(ua) ? 'iPad'
+                : /Android/i.test(ua) ? 'Android'
+                    : /Windows/i.test(ua) ? 'Windows PC'
+                        : /Macintosh|Mac OS/i.test(ua) ? 'Mac'
+                            : /Linux/i.test(ua) ? 'Linux'
+                                : 'Device';
+        const client = /Expo|okhttp|CFNetwork|MyNAS/i.test(ua) ? 'MyNAS App'
+            : /Edg\//i.test(ua) ? 'Edge'
+                : /Chrome\//i.test(ua) ? 'Chrome'
+                    : /Safari\//i.test(ua) ? 'Safari'
+                        : /Firefox\//i.test(ua) ? 'Firefox'
+                            : 'Client';
+        return `${os} · ${client}`;
+    }
+    recordDeviceAndSession(user, jti, expiresAt, ipAddress, userAgent) {
+        const cleanUa = (userAgent || 'Unknown Device').slice(0, 220);
+        const deviceName = this.parseFriendlyDeviceName(cleanUa);
+        const deviceId = (0, crypto_1.createHash)('sha256').update(`${user.id}|${cleanUa}`).digest('hex').slice(0, 24);
+        const now = new Date().toISOString();
+        const devices = this.readTrustedDevices();
+        let existing = devices.find((d) => d.id === deviceId);
+        const isNew = !existing;
+        if (existing) {
+            existing.lastIpAddress = ipAddress;
+            existing.lastSeenAt = now;
+            existing.deviceName = deviceName;
+        }
+        else {
+            existing = {
+                id: deviceId,
+                userId: user.id,
+                username: user.username,
+                deviceName,
+                userAgent: cleanUa,
+                lastIpAddress: ipAddress,
+                trusted: user.role === auth_types_1.Role.ADMIN && !devices.some((d) => d.userId === user.id),
+                firstSeenAt: now,
+                lastSeenAt: now,
+            };
+            devices.unshift(existing);
+            this.audit('auth.new_device_seen', user.id, ipAddress, `device=${deviceName};deviceId=${deviceId}`);
+        }
+        this.writeJson(this.trustedDevicesPath, devices.slice(0, 200));
+        const liveSessions = this.readActiveSessions()
+            .filter((s) => new Date(s.expiresAt).getTime() > Date.now())
+            .slice(0, 199);
+        const session = {
+            jti,
+            userId: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            role: user.role,
+            ipAddress,
+            userAgent: cleanUa,
+            deviceId,
+            deviceName,
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt,
+        };
+        this.writeJson(this.activeSessionsPath, [session, ...liveSessions]);
+        return { record: existing, isNew, deviceName };
+    }
+    touchSessionThrottled(jti) {
+        const now = Date.now();
+        const prev = this.lastSessionTouchMs.get(jti) ?? 0;
+        if (now - prev < 60_000)
+            return;
+        this.lastSessionTouchMs.set(jti, now);
+        try {
+            const sessions = this.readActiveSessions();
+            const target = sessions.find((s) => s.jti === jti);
+            if (target) {
+                target.lastSeenAt = new Date(now).toISOString();
+                this.writeJson(this.activeSessionsPath, sessions);
+            }
+        }
+        catch {
+        }
     }
     consumeOtpChallenge(challengeId, code, expectedPurpose, ipAddress) {
         const cleanedCode = code.trim();
@@ -617,7 +1351,27 @@ let AuthService = class AuthService {
     recordAttempt(store, key) {
         const previous = store.get(key);
         const resetAt = Date.now() + 15 * 60 * 1000;
-        store.set(key, { count: previous && previous.resetAt > Date.now() ? previous.count + 1 : 1, resetAt });
+        const nextCount = previous && previous.resetAt > Date.now() ? previous.count + 1 : 1;
+        store.set(key, { count: nextCount, resetAt });
+        return nextCount;
+    }
+    readActiveSessions() {
+        return (0, fs_1.existsSync)(this.activeSessionsPath) ? this.readJson(this.activeSessionsPath) : [];
+    }
+    readTrustedDevices() {
+        return (0, fs_1.existsSync)(this.trustedDevicesPath) ? this.readJson(this.trustedDevicesPath) : [];
+    }
+    readBlockedIps() {
+        return (0, fs_1.existsSync)(this.blockedIpsPath) ? this.readJson(this.blockedIpsPath) : [];
+    }
+    readRefreshTokens() {
+        return (0, fs_1.existsSync)(this.refreshTokensPath) ? this.readJson(this.refreshTokensPath) : [];
+    }
+    readUserMfa() {
+        return (0, fs_1.existsSync)(this.userMfaPath) ? this.readJson(this.userMfaPath) : [];
+    }
+    readOwnerRecoveryCodes() {
+        return (0, fs_1.existsSync)(this.ownerRecoveryCodesPath) ? this.readJson(this.ownerRecoveryCodesPath) : [];
     }
     isTokenRevoked(jti) {
         return this.readJson(this.revokedTokensPath).some((token) => token.jti === jti && new Date(token.expiresAt).getTime() > Date.now());

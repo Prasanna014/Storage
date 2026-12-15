@@ -20,12 +20,24 @@ const auth_types_1 = require("./auth.types");
 const recovery_service_1 = require("./recovery.service");
 class RebuildMirrorDto {
     source;
+    preview;
+    confirmOverwriteNewer;
 }
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsIn)(['hdd', 'pi-local']),
     __metadata("design:type", String)
 ], RebuildMirrorDto.prototype, "source", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RebuildMirrorDto.prototype, "preview", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RebuildMirrorDto.prototype, "confirmOverwriteNewer", void 0);
 let RecoveryController = class RecoveryController {
     recoveryService;
     constructor(recoveryService) {
@@ -41,7 +53,12 @@ let RecoveryController = class RecoveryController {
         return this.recoveryService.verify(this.user(request));
     }
     rebuild(request, body) {
-        return this.recoveryService.rebuildFromMirror(this.user(request).id, body.source ?? 'hdd');
+        if (body.preview) {
+            return this.recoveryService.previewRebuild(body.source ?? 'hdd');
+        }
+        return this.recoveryService.rebuildFromMirror(this.user(request).id, body.source ?? 'hdd', {
+            confirmOverwriteNewer: body.confirmOverwriteNewer,
+        });
     }
     user(request) {
         if (!request.user)

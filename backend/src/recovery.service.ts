@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
@@ -16,6 +16,8 @@ interface MetadataArtifactMap {
   quotas: unknown[];
   versions: unknown[];
   userVaults?: unknown[];
+  familyAlbum?: unknown[];
+  applianceConfig?: Record<string, unknown> | null;
   storageManifest: Record<string, unknown> | null;
 }
 
@@ -74,6 +76,8 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     quotas: join(this.systemRoot, 'storage-quotas.json'),
     versions: join(this.systemRoot, 'file-versions.json'),
     userVaults: join(this.systemRoot, 'user-vaults.json'),
+    familyAlbum: join(this.systemRoot, 'family-album.json'),
+    applianceConfig: join(this.systemRoot, 'provisioning.json'),
     storageManifest: join(this.systemRoot, 'storage.json'),
   };
 
@@ -203,23 +207,36 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  rebuildFromMirror(actorId: string, preferredSource: 'hdd' | 'pi-local' = 'hdd') {
-    const order: Array<'hdd' | 'pi-local'> = preferredSource === 'hdd' ? ['hdd', 'pi-local'] : ['pi-local', 'hdd'];
-    let chosenSource: 'hdd' | 'pi-local' | null = null;
-    let bundle: RecoveryBundle | null = null;
+  previewRebuild(preferredSource: 'hdd' | 'pi-local' = 'hdd') {
+    const { chosenSource, bundle } = this.loadPreferredBundle(preferredSource);
+    const liveFiles = this.readArray(this.artifactPaths.files) as Array<{ id?: string; modifiedAt?: string; isFolder?: boolean }>;
+    const newerLiveFiles = this.findNewerLiveFiles(liveFiles, bundle);
+    return {
+      preview: true,
+      sourceUsed: chosenSource,
+      bundleId: bundle.bundleId,
+      bundleCreatedAt: bundle.createdAt,
+      wouldOverwriteNewer: newerLiveFiles.length > 0,
+      newerLiveFileCount: newerLiveFiles.length,
+      bundleCounts: bundle.counts,
+      liveIndexedCount: liveFiles.length,
+    };
+  }
 
-    for (const source of order) {
-      const mirrorRoot = source === 'hdd' ? this.hddMirrorRoot : this.piLocalMirrorRoot;
-      const loaded = this.loadVerifiedBundle(mirrorRoot);
-      if (loaded) {
-        chosenSource = source;
-        bundle = loaded;
-        break;
-      }
-    }
+  rebuildFromMirror(
+    actorId: string,
+    preferredSource: 'hdd' | 'pi-local' = 'hdd',
+    options: { confirmOverwriteNewer?: boolean } = {},
+  ) {
+    const { chosenSource, bundle } = this.loadPreferredBundle(preferredSource);
 
-    if (!bundle || !chosenSource) {
-      throw new NotFoundException('No verified recovery metadata bundle found on HDD or Pi local mirror');
+    // Non-destructive overwrite guard (Checklist 4.15): detect if live index has newer files than the recovery bundle
+    const liveFiles = this.readArray(this.artifactPaths.files) as Array<{ id?: string; modifiedAt?: string; isFolder?: boolean }>;
+    const newerLiveFiles = this.findNewerLiveFiles(liveFiles, bundle);
+    if (newerLiveFiles.length > 0 && !options.confirmOverwriteNewer) {
+      throw new ConflictException(
+        `Live metadata contains ${newerLiveFiles.length} file(s) newer than bundle ${bundle.bundleId} (${bundle.createdAt}). Pass confirmOverwriteNewer=true to proceed deliberately.`,
+      );
     }
 
     // Restore all metadata stores atomically
@@ -233,6 +250,9 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     this.atomicWriteJson(this.artifactPaths.versions, bundle.artifacts.versions);
     if (Array.isArray(bundle.artifacts.userVaults)) {
       this.atomicWriteJson(this.artifactPaths.userVaults, bundle.artifacts.userVaults);
+    }
+    if (Array.isArray(bundle.artifacts.familyAlbum)) {
+      this.atomicWriteJson(this.artifactPaths.familyAlbum, bundle.artifacts.familyAlbum);
     }
     if (bundle.artifacts.storageManifest) {
       this.atomicWriteJson(this.artifactPaths.storageManifest, bundle.artifacts.storageManifest);
@@ -303,6 +323,27 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  private loadPreferredBundle(preferredSource: 'hdd' | 'pi-local'): { chosenSource: 'hdd' | 'pi-local'; bundle: RecoveryBundle } {
+    const order: Array<'hdd' | 'pi-local'> = preferredSource === 'hdd' ? ['hdd', 'pi-local'] : ['pi-local', 'hdd'];
+    for (const source of order) {
+      const mirrorRoot = source === 'hdd' ? this.hddMirrorRoot : this.piLocalMirrorRoot;
+      const loaded = this.loadVerifiedBundle(mirrorRoot);
+      if (loaded) return { chosenSource: source, bundle: loaded };
+    }
+    throw new NotFoundException('No verified recovery metadata bundle found on HDD or Pi local mirror');
+  }
+
+  private findNewerLiveFiles(
+    liveFiles: Array<{ id?: string; modifiedAt?: string; isFolder?: boolean }>,
+    bundle: RecoveryBundle,
+  ) {
+    const bundleCreatedMs = new Date(bundle.createdAt).getTime();
+    const bundleIds = new Set(bundle.artifacts.files.map((f) => String(f.id ?? '')));
+    return liveFiles.filter(
+      (f) => !f.isFolder && (!bundleIds.has(String(f.id ?? '')) || (f.modifiedAt && new Date(f.modifiedAt).getTime() > bundleCreatedMs + 1000)),
+    );
+  }
+
   private buildBundle(): RecoveryBundle {
     const artifacts: MetadataArtifactMap = {
       users: this.readArray(this.artifactPaths.users),
@@ -315,6 +356,8 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
       quotas: this.readArray(this.artifactPaths.quotas),
       versions: this.readArray(this.artifactPaths.versions),
       userVaults: this.readArray(this.artifactPaths.userVaults),
+      familyAlbum: this.readArray(this.artifactPaths.familyAlbum),
+      applianceConfig: this.readSanitizedApplianceConfig(),
       storageManifest: this.readObject(this.artifactPaths.storageManifest),
     };
 
@@ -458,7 +501,11 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
         if (entry.isDirectory()) {
           walk(fullPath, rel);
         } else if (entry.isFile()) {
-          if (entry.name === 'MYNAS_VAULT_KEY.json') continue;
+          if (
+            entry.name === 'MYNAS_VAULT_KEY.json'
+            || entry.name === 'contacts-latest.vcf'
+            || entry.name === 'contacts-latest.vcf.mynasvault'
+          ) continue;
           const info = statSync(fullPath);
           results.push({ fullPath, relativePath: rel, size: info.size, mtime: info.mtime.toISOString() });
         }
@@ -485,6 +532,13 @@ export class RecoveryService implements OnModuleInit, OnModuleDestroy {
     } catch {
       return null;
     }
+  }
+
+  private readSanitizedApplianceConfig(): Record<string, unknown> | null {
+    const raw = this.readObject(this.artifactPaths.applianceConfig);
+    if (!raw) return null;
+    const { claimCodeHash: _claimCodeHash, ...safe } = raw;
+    return safe;
   }
 
   private atomicWriteJson(targetPath: string, value: unknown) {

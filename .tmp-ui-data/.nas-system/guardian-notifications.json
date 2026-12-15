@@ -1,0 +1,62 @@
+[
+  {
+    "id": "1e1b3f2c-90e7-4ff1-a675-57a7329af582",
+    "eventType": "guardian.main_app_unreachable",
+    "timestamp": "2026-12-15T17:00:32.816Z",
+    "deviceId": null,
+    "sourceAddress": "http://127.0.0.1:3100/api/health",
+    "severity": "critical",
+    "actionTaken": "Device Guardian remains active independently and queued local outage alert",
+    "recommendedResponse": "Inspect systemd status (sudo systemctl status mynas) and power/storage logs.",
+    "detail": "Main MyNAS application did not respond cleanly (timeout).",
+    "acknowledged": false,
+    "acknowledgedAt": null,
+    "deliveryStatus": "queued-local",
+    "source": "device-guardian-daemon"
+  },
+  {
+    "id": "b3be2b5e-e96d-4897-bded-4d3cc28f6217",
+    "eventType": "guardian.main_app_unreachable",
+    "timestamp": "2026-12-15T14:38:03.093Z",
+    "deviceId": null,
+    "sourceAddress": "http://127.0.0.1:3100/api/health",
+    "severity": "critical",
+    "actionTaken": "Device Guardian remains active independently and queued local outage alert",
+    "recommendedResponse": "Inspect systemd status (sudo systemctl status mynas) and power/storage logs.",
+    "detail": "Main MyNAS application did not respond cleanly (ECONNREFUSED).",
+    "acknowledged": false,
+    "acknowledgedAt": null,
+    "deliveryStatus": "queued-local",
+    "source": "device-guardian-daemon"
+  },
+  {
+    "id": "a50a3472-bff0-4254-b9d3-7d7c05b5b426",
+    "eventType": "guardian.main_app_unreachable",
+    "timestamp": "2026-12-15T14:12:50.827Z",
+    "deviceId": null,
+    "sourceAddress": "http://127.0.0.1:3100/api/health",
+    "severity": "critical",
+    "actionTaken": "Device Guardian remains active independently and queued local outage alert",
+    "recommendedResponse": "Inspect systemd status (sudo systemctl status mynas) and power/storage logs.",
+    "detail": "Main MyNAS application did not respond cleanly (timeout).",
+    "acknowledged": false,
+    "acknowledgedAt": null,
+    "deliveryStatus": "queued-local",
+    "source": "device-guardian-daemon"
+  },
+  {
+    "id": "115aee31-6656-4b02-aa65-ec869007e301",
+    "eventType": "guardian.main_app_unreachable",
+    "timestamp": "2026-12-15T14:06:49.470Z",
+    "deviceId": null,
+    "sourceAddress": "http://127.0.0.1:3100/api/health",
+    "severity": "critical",
+    "actionTaken": "Device Guardian remains active independently and queued local outage alert",
+    "recommendedResponse": "Inspect systemd status (sudo systemctl status mynas) and power/storage logs.",
+    "detail": "Main MyNAS application did not respond cleanly (ECONNREFUSED).",
+    "acknowledged": false,
+    "acknowledgedAt": null,
+    "deliveryStatus": "queued-local",
+    "source": "device-guardian-daemon"
+  }
+]

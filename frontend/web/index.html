@@ -32,18 +32,20 @@
         <p class="login-copy">Your files. Your family. Always with you.</p>
 
         <div class="login-tabs" role="tablist">
-          <button type="button" class="login-tab selected" data-auth-tab="password" role="tab" aria-selected="true">Password</button>
-          <button type="button" class="login-tab" data-auth-tab="otp" role="tab" aria-selected="false">Email / Phone OTP</button>
+          <button type="button" class="login-tab selected" data-auth-tab="password" role="tab" aria-selected="true">Sign In</button>
           <button type="button" class="login-tab" data-auth-tab="reset" role="tab" aria-selected="false">Forgot Password</button>
         </div>
 
-        <!-- Tab 1: Password Login -->
+        <!-- Tab 1: Password Login (+ optional offline Authenticator 2FA) -->
         <form id="login-form" class="auth-form">
-          <label>Username, email, or phone
-            <input id="login-username" name="username" autocomplete="username" placeholder="e.g. ui-admin or mother@example.com" required />
+          <label>Username
+            <input id="login-username" name="username" autocomplete="username" placeholder="e.g. ui-admin or family username" required />
           </label>
           <label>Password
             <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required />
+          </label>
+          <label id="login-mfa-wrap" hidden>Authenticator 6-digit code (or recovery code)
+            <input id="login-mfa" name="mfaCode" inputmode="numeric" maxlength="16" placeholder="000000 or XXXX-XXXX" />
           </label>
           <div class="login-options">
             <label class="checkbox-inline"><input type="checkbox" id="remember-me" checked /> Stay signed in</label>
@@ -53,44 +55,49 @@
           <button class="primary-button wide" type="submit" id="login-submit">Sign in</button>
         </form>
 
-        <!-- Tab 2: OTP Login -->
-        <form id="otp-login-form" class="auth-form" hidden>
-          <label>Username, email, or phone
-            <input id="otp-identifier" name="identifier" placeholder="Email, phone, or username" required />
-          </label>
-          <button type="button" class="secondary-button wide" id="send-login-otp-btn">Send 6-digit OTP</button>
-          <div id="otp-login-step2" class="otp-step2" hidden>
-            <p class="info-banner" id="otp-login-hint"></p>
-            <label>Enter 6-digit code
-              <input id="otp-login-code" name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000" />
-            </label>
-            <button class="primary-button wide" type="submit">Verify &amp; Sign in</button>
-          </div>
-          <p class="form-error" id="otp-login-error" role="alert"></p>
-        </form>
-
-        <!-- Tab 3: Forgot Password (OTP Reset) -->
+        <!-- Tab 2: 100% Offline Forgot Password (Zero SMS / Zero Email / ₹0 Forever) -->
         <form id="reset-form" class="auth-form" hidden>
-          <label>Account email, phone, or username
-            <input id="reset-identifier" name="identifier" placeholder="Email, phone, or username" required />
+          <p class="info-banner" style="margin:0">
+            <strong>Family Admin (Owner) Offline Reset:</strong> Use one of your 8 static <strong>Emergency Recovery Codes</strong> saved during initial setup. Works 100% offline with zero SMS or email needed.
+          </p>
+          <label>Family Admin username
+            <input id="reset-identifier" name="username" autocomplete="username" placeholder="e.g. ui-admin" required />
           </label>
-          <button type="button" class="secondary-button wide" id="send-reset-otp-btn">Send recovery OTP</button>
-          <div id="reset-step2" class="otp-step2" hidden>
-            <p class="info-banner" id="reset-hint"></p>
-            <label>6-digit recovery code
-              <input id="reset-code" name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000" />
-            </label>
-            <label>New password (min 12 characters)
-              <input id="reset-new-password" name="newPassword" type="password" minlength="12" autocomplete="new-password" placeholder="At least 12 characters" />
-            </label>
-            <button class="primary-button wide" type="submit">Reset password</button>
-          </div>
+          <label>Emergency Recovery Code (8 characters, e.g. A7K9-4M2P)
+            <input id="reset-code" name="recoveryCode" maxlength="12" placeholder="XXXX-XXXX" autocomplete="off" style="text-transform:uppercase;font-family:monospace;letter-spacing:.08em" required />
+          </label>
+          <label>New password (min 12 characters)
+            <input id="reset-new-password" name="newPassword" type="password" minlength="12" autocomplete="new-password" placeholder="At least 12 characters" required />
+          </label>
           <p class="form-error" id="reset-error" role="alert"></p>
+          <button class="primary-button wide" type="submit">Reset Admin Password</button>
+          <div class="member-reset-hint">
+            <strong>Family Member or Guest?</strong>
+            <small>Ask your Family Admin to open <b>Users &amp; Guests → Reset Password</b> for your account (takes 10 seconds, completely private).</small>
+          </div>
         </form>
 
         <!-- Tab 4: 60-Second Factory Unboxing Claim Form (auto-shown on unclaimed fresh Pi) -->
         <form id="claim-form" class="auth-form" hidden>
-          <p class="info-banner" id="claim-banner">Welcome to your new MyNAS Box! Create your permanent Family Admin account to claim this appliance.</p>
+          <p class="info-banner" id="claim-banner">Welcome to your new MyNAS Box! Connect your box to Home Wi-Fi and create your Family Admin account.</p>
+          <label id="claim-code-wrap" hidden>Factory Box Sticker PIN (prevents neighbors from claiming your box)
+            <input name="claimCode" id="claim-code-input" placeholder="8-character PIN from sticker" />
+          </label>
+          <div id="setup-wifi-box" class="modal-box" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:12px">📶 Step 1: Connect Box to Your Home Wi-Fi</strong>
+              <button type="button" class="quiet-button sm" id="setup-wifi-scan-btn">Scan Wi-Fi</button>
+            </div>
+            <select id="setup-wifi-select">
+              <option value="">-- Click "Scan Wi-Fi" or type Wi-Fi name below --</option>
+            </select>
+            <div class="two-col">
+              <label>Home Wi-Fi name (SSID)<input id="setup-wifi-ssid" placeholder="e.g. JioFiber_5G" /></label>
+              <label>Home Wi-Fi password<input id="setup-wifi-pass" type="password" placeholder="Wi-Fi password" /></label>
+            </div>
+            <button type="button" class="secondary-button sm" id="setup-wifi-connect-btn">Connect Box to Home Wi-Fi</button>
+            <small id="setup-wifi-msg" style="font-size:11px;color:var(--muted)"></small>
+          </div>
           <label>Appliance display name
             <input name="applianceName" value="MyNAS Home" placeholder="e.g. Sharma Family Cloud" required />
           </label>
@@ -102,9 +109,6 @@
             <label>Email (for OTP recovery)<input name="email" type="email" placeholder="owner@example.com" /></label>
             <label>Phone (optional)<input name="phone" type="tel" placeholder="+919876543210" /></label>
           </div>
-          <label id="claim-code-wrap" hidden>Factory Box Sticker PIN
-            <input name="claimCode" placeholder="8-character PIN from sticker" />
-          </label>
           <label>Create owner password (min 12 chars)
             <input name="password" type="password" minlength="12" autocomplete="new-password" required />
           </label>
@@ -133,13 +137,16 @@
     <div class="sidebar-scrim" id="sidebar-scrim"></div>
 
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-      <a class="brand" href="#dashboard">
-        <span class="brand-mark">M</span>
-        <div>
-          <strong>MyNAS</strong>
-          <small>Your Private Cloud</small>
-        </div>
-      </a>
+      <div class="sidebar-top">
+        <a class="brand" href="#dashboard">
+          <span class="brand-mark">M</span>
+          <div>
+            <strong>MyNAS</strong>
+            <small>Your Private Cloud</small>
+          </div>
+        </a>
+        <button type="button" class="icon-button sidebar-close-btn" id="sidebar-close-btn" aria-label="Close sidebar" title="Close sidebar">‹</button>
+      </div>
 
       <button type="button" class="primary-button sidebar-upload-btn" id="sidebar-upload-btn">+ Upload Files</button>
       <input id="global-upload-input" type="file" multiple hidden />
@@ -147,25 +154,28 @@
       <nav>
         <a class="nav-link active" href="#dashboard"><span class="nav-ico">⌂</span><span>Home</span></a>
         <a class="nav-link" href="#files"><span class="nav-ico">▣</span><span>Files</span></a>
+        <a class="nav-link" href="#family-album" id="family-album-link"><span class="nav-ico">🏠</span><span>Family Album</span></a>
         <a class="nav-link" href="#photos"><span class="nav-ico">▧</span><span>Photos</span></a>
         <a class="nav-link" href="#videos"><span class="nav-ico">▶</span><span>Videos</span></a>
-        <a class="nav-link" href="#backup"><span class="nav-ico">📱</span><span>Phone Backup</span></a>
-        <a class="nav-link" href="#music"><span class="nav-ico">♪</span><span>Music</span></a>
-        <a class="nav-link" href="#docs"><span class="nav-ico">▤</span><span>Documents</span></a>
+        <a class="nav-link" href="#backup" id="backup-link"><span class="nav-ico">📱</span><span>Phone Backup</span></a>
+        <a class="nav-link" href="#ids-vault" id="ids-vault-link"><span class="nav-ico">🪪</span><span>Important IDs</span></a>
+        <a class="nav-link" href="#music" id="music-link"><span class="nav-ico">♪</span><span>Music</span></a>
+        <a class="nav-link" href="#docs" id="docs-link"><span class="nav-ico">▤</span><span>Documents</span></a>
         <a class="nav-link" href="#shared"><span class="nav-ico">↗</span><span>Shared</span></a>
-        <a class="nav-link" href="#favorites"><span class="nav-ico">★</span><span>Favorites</span></a>
-        <a class="nav-link" href="#trash"><span class="nav-ico">⌫</span><span>Trash</span></a>
+        <a class="nav-link" href="#favorites" id="favorites-link"><span class="nav-ico">★</span><span>Favorites</span></a>
+        <a class="nav-link" href="#trash" id="trash-link"><span class="nav-ico">⌫</span><span>Trash</span></a>
 
-        <p class="nav-heading">People &amp; Access</p>
+        <p class="nav-heading" id="people-heading">People &amp; Access</p>
         <a class="nav-link" href="#users" id="users-link"><span class="nav-ico">♟</span><span>Users &amp; Guests</span></a>
-        <a class="nav-link" href="#share-links"><span class="nav-ico">⌁</span><span>Share Links</span></a>
+        <a class="nav-link" href="#share-links" id="share-links-nav"><span class="nav-ico">⌁</span><span>Share Links</span></a>
         <a class="nav-link" href="#audit" id="audit-link"><span class="nav-ico">◷</span><span>Audit Logs</span></a>
+        <a class="nav-link" href="#guardian" id="guardian-link"><span class="nav-ico">🛡</span><span>Device Guardian</span></a>
         <a class="nav-link" href="#security" id="security-link"><span class="nav-ico">⛨</span><span>Security</span></a>
 
-        <p class="nav-heading">Appliance</p>
-        <a class="nav-link" href="#storage"><span class="nav-ico">▰</span><span>Storage &amp; Recovery</span></a>
-        <a class="nav-link" href="#health"><span class="nav-ico">◉</span><span>Device Health</span></a>
-        <a class="nav-link" href="#settings"><span class="nav-ico">⚙</span><span>Remote &amp; Settings</span></a>
+        <p class="nav-heading" id="appliance-heading">Appliance</p>
+        <a class="nav-link" href="#storage" id="storage-link"><span class="nav-ico">▰</span><span>Storage &amp; Recovery</span></a>
+        <a class="nav-link" href="#health" id="health-link"><span class="nav-ico">◉</span><span>Device Health</span></a>
+        <a class="nav-link" href="#settings" id="settings-link"><span class="nav-ico">⚙</span><span>Remote &amp; Settings</span></a>
       </nav>
 
       <div class="sidebar-footer" id="sidebar-storage-mini">
@@ -180,7 +190,11 @@
 
     <div class="main-column">
       <header class="topbar">
-        <button type="button" class="icon-button menu-button" id="menu-toggle" aria-label="Toggle menu">☰</button>
+        <button type="button" class="icon-button menu-button" id="menu-toggle" aria-label="Open or close menu" title="Open / Close sidebar">☰</button>
+        <a class="topbar-brand-mini" id="topbar-brand-mini" href="#dashboard" hidden>
+          <span class="brand-mark sm">M</span>
+          <strong>MyNAS</strong>
+        </a>
 
         <label class="global-search" aria-label="Global search">
           <span class="search-ico">⌕</span>
@@ -194,15 +208,45 @@
             <span id="nas-status-text">Online</span>
           </span>
 
+          <button type="button" class="top-icon" id="theme-toggle-btn" title="Switch Dark / Light Mode" aria-label="Switch Dark or Light Mode">🌙</button>
           <button type="button" class="top-icon" id="refresh-button" title="Refresh current view" aria-label="Refresh">↻</button>
 
           <div class="popover-anchor">
             <button type="button" class="top-icon" id="notifications-button" title="Notifications" aria-label="Notifications">
               🔔<span class="badge-dot" id="notif-badge" hidden>0</span>
             </button>
-            <div class="dropdown-menu wide-menu" id="notifications-menu" hidden>
-              <div class="dropdown-head"><strong>Notifications</strong><button type="button" class="text-link" id="open-security-from-notif">Security</button></div>
-              <div id="notifications-list" class="dropdown-list"><p class="empty-sm">No new notifications.</p></div>
+            <div class="dropdown-menu notif-center" id="notifications-menu" hidden>
+              <div class="notif-header">
+                <div class="notif-header-title">
+                  <span class="notif-header-icon">🔔</span>
+                  <div>
+                    <strong>Notifications</strong>
+                    <span class="notif-unread-pill" id="notif-unread-pill">0 unread</span>
+                  </div>
+                </div>
+                <div class="notif-filter-tabs" role="tablist">
+                  <button type="button" class="notif-tab active" data-notif-filter="all">All</button>
+                  <button type="button" class="notif-tab" data-notif-filter="unread">Unread</button>
+                </div>
+              </div>
+              <div class="notif-toolbar" id="notif-toolbar">
+                <button type="button" class="notif-tool-btn" id="notif-mark-all-btn" title="Mark all notifications as read">✓ Mark all read</button>
+                <div class="notif-toolbar-right">
+                  <button type="button" class="notif-tool-btn" id="notif-clear-read-btn" title="Remove all read notifications">Clear read</button>
+                  <button type="button" class="notif-tool-btn danger" id="notif-clear-all-btn" title="Clear all notifications">Clear all</button>
+                </div>
+              </div>
+              <div id="notifications-list" class="notif-scroll-list">
+                <div class="notif-empty">
+                  <span class="notif-empty-ico">✨</span>
+                  <strong>All caught up</strong>
+                  <small>No active alerts or notifications.</small>
+                </div>
+              </div>
+              <div class="notif-footer">
+                <button type="button" class="notif-footer-link" id="open-guardian-from-notif">🛡 Device Guardian</button>
+                <button type="button" class="notif-footer-link" id="open-security-from-notif">⛨ Security Center</button>
+              </div>
             </div>
           </div>
 
@@ -217,7 +261,7 @@
             </button>
             <div class="dropdown-menu" id="profile-menu" hidden>
               <div class="dropdown-user-info" id="profile-menu-summary"></div>
-              <button type="button" class="dropdown-item" id="open-profile-modal-btn">My Profile &amp; OTP Contact</button>
+              <button type="button" class="dropdown-item" id="open-profile-modal-btn">My Profile</button>
               <button type="button" class="dropdown-item" id="open-password-modal-btn">Change Password</button>
               <a class="dropdown-item" href="#settings">Remote Access &amp; Settings</a>
               <hr class="dropdown-divider" />
@@ -226,6 +270,18 @@
           </div>
         </div>
       </header>
+
+      <!-- Admin Low Recovery Codes Persistent Reminder (when 2 codes remain after 6 used) -->
+      <div class="recovery-reminder-banner" id="recovery-reminder-banner" hidden>
+        <div class="recovery-reminder-text">
+          <span style="font-size:18px">⚠️</span>
+          <div>
+            <strong>Reminder: Only 2 Admin Emergency Recovery Codes Left (6 of 8 used)</strong>
+            <small>Regenerate a fresh set of 8 offline Recovery Codes now so you never lose access if you forget your password.</small>
+          </div>
+        </div>
+        <button type="button" class="primary-button sm" id="recovery-banner-regen-btn">🔄 Regenerate 8 New Codes</button>
+      </div>
 
       <!-- Active Upload Progress Tray -->
       <div class="upload-tray" id="upload-tray" hidden>
@@ -247,6 +303,18 @@
         <section id="videos-view" class="view" hidden></section>
         <section id="management-view" class="view" hidden></section>
       </main>
+    </div>
+
+    <!-- Floating Multi-Select Gallery Batch Action Bar -->
+    <div class="gp-batch-bar" id="gp-batch-bar" hidden>
+      <strong id="gp-batch-count">0 selected</strong>
+      <div class="gp-batch-actions">
+        <button type="button" class="gp-batch-btn" id="batch-fav-btn">★ Favorite</button>
+        <button type="button" class="gp-batch-btn" id="batch-family-btn">🏠 Family Album</button>
+        <button type="button" class="gp-batch-btn primary" id="batch-zip-btn">⬇ Download ZIP</button>
+        <button type="button" class="gp-batch-btn danger" id="batch-trash-btn">⌫ Trash</button>
+        <button type="button" class="gp-batch-btn" id="batch-clear-btn">✕</button>
+      </div>
     </div>
 
     <!-- Mobile Bottom Navigation -->
@@ -281,11 +349,16 @@
       <div class="preview-controls">
         <button type="button" class="quiet-button sm" id="preview-prev" hidden>← Prev</button>
         <button type="button" class="quiet-button sm" id="preview-next" hidden>Next →</button>
+        <button type="button" class="quiet-button sm" id="preview-slideshow">▶ Slideshow</button>
+        <button type="button" class="quiet-button sm" id="preview-info-btn">ⓘ Info</button>
         <button type="button" class="quiet-button sm" id="preview-download">Download</button>
         <button type="button" class="icon-button" id="preview-close" aria-label="Close preview">×</button>
       </div>
     </div>
-    <div class="preview-stage" id="preview-stage"></div>
+    <div class="preview-body-split">
+      <div class="preview-stage" id="preview-stage"></div>
+      <aside class="preview-info-drawer" id="preview-info-drawer" hidden></aside>
+    </div>
   </dialog>
 
   <!-- CREATE USER / DELEGATED TEMP USER MODAL -->
@@ -444,14 +517,14 @@
     </form>
   </dialog>
 
-  <!-- MY PROFILE / OTP CONTACT MODAL -->
+  <!-- MY PROFILE MODAL -->
   <dialog class="modal" id="profile-modal">
     <form id="profile-form">
       <div class="modal-heading">
-        <h2>My Profile &amp; OTP Contact</h2>
+        <h2>My Profile</h2>
         <button type="button" class="icon-button" data-close-dialog="profile-modal" aria-label="Close">×</button>
       </div>
-      <p class="form-copy">Add your email or phone number to enable Email/Phone OTP sign-in and password recovery.</p>
+      <p class="form-copy">Update your display name and optional family contact details.</p>
       <label>Display name
         <input name="displayName" id="profile-edit-name" required />
       </label>
@@ -467,6 +540,59 @@
         <button class="primary-button" type="submit">Save Profile</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- STRICT & MANDATORY INITIAL ADMIN / FINAL-CODE RECOVERY CODES MODAL -->
+  <dialog class="modal recovery-modal" id="owner-recovery-modal">
+    <div class="recovery-modal-inner">
+      <div class="modal-heading" style="margin-bottom:4px">
+        <div>
+          <span class="pill info" id="rc-modal-badge">Initial Admin Setup · Mandatory</span>
+          <h2 id="rc-modal-title" style="margin:6px 0 0">🔑 Save Your 8 Emergency Recovery Codes</h2>
+        </div>
+        <button type="button" class="icon-button" id="rc-optional-close" hidden aria-label="Close">×</button>
+      </div>
+
+      <!-- Step 1: Mandatory Blocker when only 1 (or 0) Recovery Code remains -->
+      <div id="rc-mandatory-step1" class="rc-mandatory-alert" hidden>
+        <div class="rc-mandatory-ico">🚨</div>
+        <h3>ACTION REQUIRED: Only 1 Emergency Recovery Code Left!</h3>
+        <p>You have used <strong>7 of your 8</strong> Emergency Recovery Codes. <strong>You cannot ignore or close this popup</strong> until you generate a fresh set of 8 Recovery Codes.</p>
+        <p style="margin-top:6px">Because MyNAS is a private take-away appliance (no company cloud, no SMS/email fees), if you use your last code and later forget your Admin password, <strong>account recovery will NOT be possible!</strong></p>
+        <button type="button" class="primary-button wide" id="rc-generate-now-btn" style="margin-top:12px;padding:12px 16px;font-size:14px">🔄 Generate 8 New Emergency Recovery Codes Now</button>
+      </div>
+
+      <!-- Step 2: Display the 8 Static Recovery Codes with Copy & Print + Customer Instructions -->
+      <div id="rc-codes-stage" hidden>
+        <div class="rc-instructions-box" id="rc-modal-intro">
+          <strong>📌 Important — Only for the Initial Family Admin (Owner):</strong>
+          <ul>
+            <li>If you ever forget your Admin password, these <strong>8 Emergency Recovery Codes</strong> will help you recover your account <strong>100% offline</strong> (no SMS or email required).</li>
+            <li>These codes do <strong>NOT rotate</strong>. Each code stays valid forever until you use it once.</li>
+            <li><strong>Where to store them:</strong> Copy &amp; save in your phone's Password Manager, or click <b>Print Recovery Card</b> and keep it safely in a home drawer.</li>
+          </ul>
+        </div>
+
+        <div class="rc-codes-grid" id="rc-codes-grid"></div>
+
+        <div class="rc-action-row">
+          <button type="button" class="primary-button" id="rc-copy-btn">📋 Copy All 8 Codes</button>
+          <button type="button" class="secondary-button" id="rc-print-btn">🖨 Print / Save Recovery Card</button>
+        </div>
+
+        <p class="rc-final-note">
+          <strong>Remember:</strong> Once these 8 codes are used, you can regenerate a fresh set of 8 new codes anytime inside <b>🛡 Device Guardian</b>. MyNAS will remind you when <b>2 codes</b> are left, and will strictly require regeneration when only <b>1 code</b> remains so you are never locked out.
+        </p>
+
+        <label class="checkbox-inline rc-confirm-check">
+          <input type="checkbox" id="rc-saved-check" />
+          <span>I have copied, printed, or stored these 8 Emergency Recovery Codes in a safe place.</span>
+        </label>
+
+        <p id="rc-modal-err" class="form-error"></p>
+        <button type="button" class="primary-button wide" id="rc-confirm-btn" disabled>✓ Confirm &amp; Continue to MyNAS</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- POST-LOGIN STORAGE DRIVE UNLOCK & RESET MODAL (Admin-Only Seagate HDD / SSD Unlock) -->

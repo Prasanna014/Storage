@@ -15,6 +15,7 @@ const crypto_1 = require("crypto");
 const fs_1 = require("fs");
 const os_1 = require("os");
 const path_1 = require("path");
+const durable_fs_1 = require("./durable-fs");
 const auth_service_1 = require("./auth.service");
 const auth_types_1 = require("./auth.types");
 const family_storage_service_1 = require("./family-storage.service");
@@ -33,16 +34,46 @@ let OnboardingService = class OnboardingService {
         (0, fs_1.mkdirSync)(this.systemRoot, { recursive: true, mode: 0o700 });
         this.ensureProvisioningRecord();
     }
+    isClaimed() {
+        const record = this.ensureProvisioningRecord();
+        return record.claimed || this.authService.listUsers().length > 0;
+    }
+    getDeviceCode() {
+        return this.ensureProvisioningRecord().deviceCode;
+    }
+    getSetupHotspotSsid() {
+        const envSsid = process.env.MYNAS_SETUP_HOTSPOT_SSID?.trim();
+        if (envSsid)
+            return envSsid;
+        const code = this.ensureProvisioningRecord().deviceCode;
+        const suffix = code.split('-').pop()?.toUpperCase() || 'HOME';
+        return `MyNAS-Setup-${suffix}`;
+    }
+    assertValidSetupClaimCode(claimCode) {
+        const record = this.ensureProvisioningRecord();
+        if (record.claimed || this.authService.listUsers().length > 0) {
+            throw new common_1.ForbiddenException('This MyNAS box is already claimed — sign in as Family Admin to manage Wi-Fi');
+        }
+        if (record.claimCodeHash) {
+            const providedHash = (0, crypto_1.createHash)('sha256').update((claimCode ?? '').trim().toUpperCase(), 'utf8').digest('hex');
+            if (providedHash !== record.claimCodeHash) {
+                throw new common_1.UnauthorizedException('Invalid factory pairing code from the device sticker');
+            }
+        }
+    }
     status(requestHost, protocol = 'http') {
         const record = this.ensureProvisioningRecord();
         const usersCount = this.authService.listUsers().length;
         const claimed = record.claimed || usersCount > 0;
         const urls = this.resolveUrls(requestHost, protocol);
+        const port = process.env.PORT ?? '3000';
         return {
             claimed,
             needsSetup: !claimed,
             deviceCode: record.deviceCode,
             applianceName: record.applianceName,
+            setupHotspotSsid: this.getSetupHotspotSsid(),
+            mdnsUrl: `http://${(0, os_1.hostname)().toLowerCase().replace(/\.local$/, '')}.local:${port}`,
             claimCodeRequired: Boolean(record.claimCodeHash && !claimed),
             lanUrl: urls.lanUrl,
             remoteUrl: urls.remoteUrl,
@@ -52,11 +83,15 @@ let OnboardingService = class OnboardingService {
     qrInfo(requestHost, protocol = 'http') {
         const record = this.ensureProvisioningRecord();
         const urls = this.resolveUrls(requestHost, protocol);
+        const port = process.env.PORT ?? '3000';
+        const mdnsUrl = `http://${(0, os_1.hostname)().toLowerCase().replace(/\.local$/, '')}.local:${port}`;
         const payload = {
             product: 'MyNAS',
             version: 1,
             deviceCode: record.deviceCode,
             applianceName: record.applianceName,
+            setupHotspotSsid: this.getSetupHotspotSsid(),
+            mdnsUrl,
             lanUrl: urls.lanUrl,
             remoteUrl: urls.remoteUrl,
         };
@@ -99,11 +134,13 @@ let OnboardingService = class OnboardingService {
         }
         this.writeProvisioningRecord(record);
         this.recoveryService.syncMetadataMirrors(admin.id);
-        const session = await this.authService.login(admin.username, input.password, ipAddress);
+        const initialRecovery = this.authService.generateOwnerRecoveryCodes(admin.id, ipAddress, 'initial_factory_claim');
+        const session = await this.authService.login(admin.username, input.password, ipAddress, 'Owner First Setup', undefined, { skipApprovedDeviceGate: true });
         return {
             claimed: true,
             deviceCode: record.deviceCode,
             applianceName: record.applianceName,
+            initialRecoveryCodes: initialRecovery.codes,
             ...session,
         };
     }
@@ -161,7 +198,7 @@ let OnboardingService = class OnboardingService {
         return record;
     }
     writeProvisioningRecord(record) {
-        (0, fs_1.writeFileSync)(this.provisioningPath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+        (0, durable_fs_1.durableWriteJson)(this.provisioningPath, record, 0o600);
     }
 };
 exports.OnboardingService = OnboardingService;

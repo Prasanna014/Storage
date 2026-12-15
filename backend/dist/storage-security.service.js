@@ -15,6 +15,7 @@ const crypto_1 = require("crypto");
 const fs_1 = require("fs");
 const path_1 = require("path");
 const child_process_1 = require("child_process");
+const durable_fs_1 = require("./durable-fs");
 let StorageSecurityService = class StorageSecurityService {
     root = (0, path_1.resolve)(process.env.MYNAS_DATA_ROOT ?? (0, path_1.join)(process.cwd(), 'data'));
     systemRoot = (0, path_1.join)(this.root, '.nas-system');
@@ -172,7 +173,7 @@ let StorageSecurityService = class StorageSecurityService {
         return JSON.parse((0, fs_1.readFileSync)(this.credentialsPath, 'utf8'));
     }
     writeCredentials(records) {
-        (0, fs_1.writeFileSync)(this.credentialsPath, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 });
+        (0, durable_fs_1.durableWriteJson)(this.credentialsPath, records, 0o600);
     }
     audit(event, deviceId, actorId, result) {
         const entry = { event, deviceId, actorId, result, at: new Date().toISOString() };

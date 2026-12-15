@@ -15,6 +15,16 @@ declare class ChangeVaultPasswordDto {
     accountPassword?: string;
     newVaultPassword: string;
 }
+declare class IdsPinDto {
+    pin: string;
+    currentPin?: string;
+}
+declare class ResetIdsPinDto {
+    newPin: string;
+    accountPassword?: string;
+    otpChallengeId?: string;
+    otpCode?: string;
+}
 type AuthenticatedRequest = Request & {
     user?: AuthenticatedUser;
 };
@@ -37,6 +47,15 @@ export declare class UserVaultController {
         kdf: string;
         iterations: number;
         updatedAt: string | null;
+    };
+    recoveryInfo(request: AuthenticatedRequest): {
+        username: string;
+        vaultConfigured: boolean;
+        vaultEnabled: boolean;
+        encryptionType: string;
+        visibleMetadataNote: string;
+        vendorKeyAccess: string;
+        offlineRecoveryInstructions: string[];
     };
     enable(body: EnableVaultDto, request: AuthenticatedRequest): {
         migratedCount: number;
@@ -120,6 +139,30 @@ export declare class UserVaultController {
         };
         decryptedCount: number;
     };
+    pinStatus(request: AuthenticatedRequest): {
+        configured: boolean;
+        lockedOut: boolean;
+        lockedUntil: string | null;
+        failedAttempts: number;
+    };
+    setPin(body: IdsPinDto, request: AuthenticatedRequest): {
+        configured: boolean;
+    };
+    verifyPin(body: IdsPinDto, request: AuthenticatedRequest): {
+        unlocked: boolean;
+    };
+    requestPinResetOtp(request: AuthenticatedRequest): Promise<{
+        devCode?: string | undefined;
+        challengeId: string;
+        channel: "email" | "phone" | "account";
+        maskedDestination: string;
+        expiresInSeconds: number;
+        deliveryMode: "webhook" | "local-dev" | "unconfigured";
+    }>;
+    resetPin(body: ResetIdsPinDto, request: AuthenticatedRequest): Promise<{
+        reset: boolean;
+        configured: boolean;
+    }>;
     private user;
 }
 export {};

@@ -25,9 +25,11 @@ export declare class UserVaultService {
     private readonly filesRoot;
     private readonly systemRoot;
     private readonly vaultsIndexPath;
+    private readonly pinsPath;
     private readonly piLocalRoot;
     private readonly applianceKeysPath;
     private readonly dekCache;
+    private readonly pinAttempts;
     constructor();
     static ownerFolderForUsername(username: string, fallbackUserId: string): string;
     ownerFolderPath(username: string, userId: string): string;
@@ -83,6 +85,18 @@ export declare class UserVaultService {
     private tryResolveDek;
     private cacheDek;
     private deriveApplianceMasterKey;
+    hasIdsPin(userId: string): boolean;
+    getIdsPinStatus(userId: string): {
+        configured: boolean;
+        lockedOut: boolean;
+        lockedUntil: string | null;
+        failedAttempts: number;
+    };
+    setIdsPin(userId: string, pin: string, currentPin?: string, bypassCurrentCheck?: boolean): {
+        configured: boolean;
+    };
+    verifyIdsPin(userId: string, pin: string): boolean;
+    private readPins;
     private readVaultRecords;
     private writeVaultRecords;
     private readApplianceWraps;

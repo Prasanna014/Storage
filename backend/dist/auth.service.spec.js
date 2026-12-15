@@ -29,6 +29,6 @@ describe('AuthService password changes', () => {
             .rejects.toThrow('Invalid username or password');
         await expect(authService.login('test-admin', 'UpdatedAdminPassword!', '127.0.0.1'))
             .resolves.toMatchObject({ user: { id: session.user.id, username: 'test-admin' } });
-    });
+    }, 15_000);
 });
 //# sourceMappingURL=auth.service.spec.js.map

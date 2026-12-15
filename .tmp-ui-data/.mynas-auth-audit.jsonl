@@ -20,3 +20,13 @@
 {"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T11:40:36.236Z"}
 {"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T12:04:48.806Z"}
 {"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-14T12:37:46.956Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-15T10:53:08.109Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-15T11:46:40.241Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-15T11:47:52.453Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success","at":"2026-12-15T11:53:59.227Z"}
+{"event":"auth.new_device_seen","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"device=Windows PC · Client;deviceId=a8efb855334d41bd3743247c","at":"2026-12-15T12:21:13.568Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success;device=Windows PC · Client;newDevice=true","at":"2026-12-15T12:21:13.643Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success;device=Windows PC · Client;newDevice=false","at":"2026-12-15T12:25:23.557Z"}
+{"event":"auth.new_device_seen","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"device=Windows PC · Edge;deviceId=100da690cd57b9baf07d01f0","at":"2026-12-15T13:59:29.165Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success;device=Windows PC · Edge;newDevice=true","at":"2026-12-15T13:59:29.243Z"}
+{"event":"auth.login_succeeded","subject":"d4d24920-0fdb-4e19-bdb5-ec0703cd9dff","ipAddress":"::ffff:127.0.0.1","result":"success;device=Windows PC · Client;newDevice=false","at":"2026-12-15T14:07:47.625Z"}

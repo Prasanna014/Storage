@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# MyNAS — Gated Root Wi-Fi & Setup Hotspot Helper (Raspberry Pi OS / NetworkManager)
+# ==============================================================================
+# Installed to /usr/local/lib/mynas/mynas-wifi-helper (root:root, mode 0750).
+# Passwords for `connect` and `start-hotspot` are read from STDIN so secrets
+# never appear in process lists (`ps aux`).
+# ==============================================================================
+
+ACTION="${1:-}"
+HOTSPOT_CON="mynas-setup-hotspot"
+SCAN_CACHE="/run/mynas/wifi-scan-cache.txt"
+mkdir -p /run/mynas
+
+detect_wifi_dev() {
+  nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="wifi" {print $1; exit}'
+}
+
+is_hotspot_active() {
+  nmcli -t -f NAME connection show --active 2>/dev/null | grep -Fxq "${HOTSPOT_CON}"
+}
+
+refresh_scan_cache() {
+  local dev
+  dev="$(detect_wifi_dev || true)"
+  if [[ -n "${dev}" ]]; then
+    local out
+    out="$(nmcli -t -f SSID,SIGNAL,SECURITY,IN-USE dev wifi list ifname "${dev}" --rescan yes 2>/dev/null || true)"
+    if [[ -n "${out}" ]]; then
+      printf '%s\n' "${out}" > "${SCAN_CACHE}"
+      chmod 0644 "${SCAN_CACHE}"
+    fi
+  fi
+}
+
+case "${ACTION}" in
+  status)
+    WIFI_DEV="$(detect_wifi_dev || true)"
+    HOTSPOT_ACTIVE="false"
+    if is_hotspot_active; then HOTSPOT_ACTIVE="true"; fi
+
+    ETH_CONN="false"
+    if nmcli -t -f TYPE,STATE device status 2>/dev/null | grep -Eq '^ethernet:connected$'; then
+      ETH_CONN="true"
+    fi
+
+    WIFI_CONN="false"
+    CURRENT_SSID=""
+    if [[ "${HOTSPOT_ACTIVE}" == "false" ]] && [[ -n "${WIFI_DEV}" ]]; then
+      if nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -Fxq "${WIFI_DEV}:connected"; then
+        WIFI_CONN="true"
+        CURRENT_SSID="$(nmcli -t -f ACTIVE,SSID dev wifi list ifname "${WIFI_DEV}" 2>/dev/null | awk -F: '$1=="yes"{print substr($0,5); exit}')"
+      fi
+    fi
+
+    IP_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    HOST_NAME="$(hostname 2>/dev/null || echo 'mynas')"
+
+    printf 'WIFI_DEV=%s\nETH_CONNECTED=%s\nWIFI_CONNECTED=%s\nCURRENT_SSID=%s\nIP_ADDRESS=%s\nHOTSPOT_ACTIVE=%s\nHOSTNAME=%s\n' \
+      "${WIFI_DEV}" "${ETH_CONN}" "${WIFI_CONN}" "${CURRENT_SSID}" "${IP_ADDR}" "${HOTSPOT_ACTIVE}" "${HOST_NAME}"
+    ;;
+
+  scan)
+    WIFI_DEV="$(detect_wifi_dev || true)"
+    if [[ -z "${WIFI_DEV}" ]]; then
+      exit 0
+    fi
+    if is_hotspot_active; then
+      # On Raspberry Pi brcmfmac single-radio chips, AP mode blocks live rescans; serve fresh pre-AP cache first
+      LIVE="$(nmcli -t -f SSID,SIGNAL,SECURITY,IN-USE dev wifi list ifname "${WIFI_DEV}" 2>/dev/null || true)"
+      if [[ -n "${LIVE}" ]]; then
+        printf '%s\n' "${LIVE}"
+      elif [[ -f "${SCAN_CACHE}" ]]; then
+        cat "${SCAN_CACHE}"
+      fi
+    else
+      refresh_scan_cache
+      if [[ -f "${SCAN_CACHE}" ]]; then
+        cat "${SCAN_CACHE}"
+      else
+        nmcli -t -f SSID,SIGNAL,SECURITY,IN-USE dev wifi list ifname "${WIFI_DEV}" 2>/dev/null || true
+      fi
+    fi
+    ;;
+
+  saved)
+    nmcli -t -f NAME,TYPE,AUTOCONNECT connection show 2>/dev/null \
+      | awk -F: -v hs="${HOTSPOT_CON}" '$2=="802-11-wireless" && $1!=hs {print $0}' || true
+    ;;
+
+  connect)
+    SSID="${2:-}"
+    if [[ -z "${SSID}" ]]; then
+      echo "SSID is required" >&2
+      exit 1
+    fi
+    IFS= read -r WIFI_PASS || true
+    WIFI_DEV="$(detect_wifi_dev || true)"
+    if [[ -z "${WIFI_DEV}" ]]; then
+      echo "No Wi-Fi adapter detected on this Raspberry Pi" >&2
+      exit 1
+    fi
+
+    WAS_HOTSPOT="false"
+    if is_hotspot_active; then
+      WAS_HOTSPOT="true"
+      nmcli connection down "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+      sleep 2
+    fi
+
+    # Remove stale profile with the same SSID so fresh credentials take effect cleanly
+    nmcli connection delete "${SSID}" >/dev/null 2>&1 || true
+
+    CONNECT_OK="false"
+    if [[ -n "${WIFI_PASS}" ]]; then
+      if nmcli --wait 25 dev wifi connect "${SSID}" password "${WIFI_PASS}" ifname "${WIFI_DEV}" name "${SSID}" >/dev/null 2>&1; then
+        CONNECT_OK="true"
+      fi
+    else
+      if nmcli --wait 25 dev wifi connect "${SSID}" ifname "${WIFI_DEV}" name "${SSID}" >/dev/null 2>&1; then
+        CONNECT_OK="true"
+      fi
+    fi
+
+    if [[ "${CONNECT_OK}" == "true" ]]; then
+      nmcli connection modify "${SSID}" connection.autoconnect yes connection.autoconnect-priority 10 >/dev/null 2>&1 || true
+      nmcli connection delete "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+      echo "CONNECTED:${SSID}"
+      exit 0
+    fi
+
+    # Connection failed (e.g. wrong home Wi-Fi password) — restore Setup Hotspot so customer is never locked out!
+    nmcli connection delete "${SSID}" >/dev/null 2>&1 || true
+    if [[ "${WAS_HOTSPOT}" == "true" ]]; then
+      nmcli connection up "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+    fi
+    echo "Failed to connect to Wi-Fi '${SSID}'. Check the Wi-Fi password and try again." >&2
+    exit 2
+    ;;
+
+  forget)
+    PROFILE="${2:-}"
+    if [[ -z "${PROFILE}" || "${PROFILE}" == "${HOTSPOT_CON}" ]]; then
+      echo "Invalid Wi-Fi profile name" >&2
+      exit 1
+    fi
+    nmcli connection delete "${PROFILE}"
+    echo "FORGOTTEN:${PROFILE}"
+    ;;
+
+  start-hotspot)
+    HS_SSID="${2:-}"
+    IFS= read -r HS_PASS || true
+    if [[ -z "${HS_SSID}" || "${#HS_PASS}" -lt 8 ]]; then
+      echo "Hotspot SSID and WPA2 password (min 8 chars) are required" >&2
+      exit 1
+    fi
+    WIFI_DEV="$(detect_wifi_dev || true)"
+    if [[ -z "${WIFI_DEV}" ]]; then
+      echo "No Wi-Fi adapter found" >&2
+      exit 1
+    fi
+
+    if ! is_hotspot_active; then
+      refresh_scan_cache || true
+    fi
+
+    nmcli connection delete "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+    nmcli connection add type wifi ifname "${WIFI_DEV}" con-name "${HOTSPOT_CON}" autoconnect no ssid "${HS_SSID}" >/dev/null
+    nmcli connection modify "${HOTSPOT_CON}" \
+      802-11-wireless.mode ap \
+      802-11-wireless.band bg \
+      ipv4.method shared \
+      ipv4.addresses 10.42.0.1/24 \
+      wifi-sec.key-mgmt wpa-psk \
+      wifi-sec.psk "${HS_PASS}" >/dev/null
+    nmcli connection up "${HOTSPOT_CON}" >/dev/null
+    echo "HOTSPOT_STARTED:${HS_SSID}:10.42.0.1"
+    ;;
+
+  stop-hotspot)
+    nmcli connection down "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+    nmcli connection delete "${HOTSPOT_CON}" >/dev/null 2>&1 || true
+    echo "HOTSPOT_STOPPED"
+    ;;
+
+  *)
+    echo "Unsupported wifi action: ${ACTION}" >&2
+    exit 1
+    ;;
+esac

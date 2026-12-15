@@ -1,8 +1,11 @@
+import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { AuthenticatedUser } from './auth.types';
+import { ContactsService } from './contacts.service';
 import { FamilyStorageService } from './family-storage.service';
 import { AuthService } from './auth.service';
 import { RecoveryService } from './recovery.service';
 import { UserVaultService } from './user-vault.service';
+import { FamilyAlbumService } from './family-album.service';
 export interface NasFile {
     id: string;
     name: string;
@@ -82,11 +85,14 @@ export interface BackupJob {
     id: string;
     name: string;
     retentionCount: number;
+    scheduleIntervalHours?: number;
+    incremental?: boolean;
     createdAt: string;
     createdBy: string;
     lastRunAt?: string;
     lastResult?: 'completed' | 'failed';
     lastSnapshotId?: string;
+    lastIncrementalReused?: number;
     lastError?: string;
 }
 export interface StorageManifest {
@@ -101,13 +107,16 @@ export interface StorageManifest {
     lastSeenAt: string;
 }
 type RemoteAccessStatus = 'not configured' | 'disconnected' | 'configured';
-export declare class NasService {
+export declare class NasService implements OnModuleInit, OnModuleDestroy {
     private readonly familyStorage;
     private readonly authService;
     private readonly recoveryService?;
     private readonly userVault?;
+    private readonly familyAlbum?;
+    private readonly contactsService?;
     private readonly root;
     private readonly startedAt;
+    private backupSchedulerTimer?;
     private readonly filesRoot;
     private readonly systemRoot;
     private readonly trashRoot;
@@ -133,7 +142,10 @@ export declare class NasService {
     private readonly auditPath;
     private readonly activeUploadWrites;
     private readonly maxUploadBytes;
-    constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined, userVault?: UserVaultService | undefined);
+    constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined, userVault?: UserVaultService | undefined, familyAlbum?: FamilyAlbumService | undefined, contactsService?: ContactsService | undefined);
+    onModuleInit(): void;
+    onModuleDestroy(): void;
+    private runDueScheduledBackups;
     health(): {
         deviceName: string;
         status: string;
@@ -260,18 +272,23 @@ export declare class NasService {
         expiresAt: string;
     }>;
     finalizeUpload(user: AuthenticatedUser, id: string): NasFile;
-    createBackupJob(user: AuthenticatedUser, name: string, retentionCount?: number): BackupJob;
+    createBackupJob(user: AuthenticatedUser, name: string, retentionCount?: number, scheduleIntervalHours?: number, incremental?: boolean): BackupJob;
     listBackupJobs(user: AuthenticatedUser): BackupJob[];
     runBackupJob(user: AuthenticatedUser, id: string): Promise<{
         snapshotPath: string;
+        reusedUnchangedFiles: number;
+        copiedFiles: number;
         id: string;
         name: string;
         retentionCount: number;
+        scheduleIntervalHours?: number;
+        incremental?: boolean;
         createdAt: string;
         createdBy: string;
         lastRunAt?: string;
         lastResult?: "completed" | "failed";
         lastSnapshotId?: string;
+        lastIncrementalReused?: number;
         lastError?: string;
     }>;
     verifyBackupJob(user: AuthenticatedUser, id: string, snapshotId: string): Promise<{
@@ -303,7 +320,11 @@ export declare class NasService {
         error: string | undefined;
         updatedAt: string;
     };
-    thumbnail(user: AuthenticatedUser, id: string): import("fs").ReadStream;
+    thumbnail(user: AuthenticatedUser, id: string): {
+        stream: import("stream").Readable | import("fs").ReadStream;
+        mimeType: string;
+        immutable: boolean;
+    };
     createFolder(user: AuthenticatedUser, name: string, parentId?: string): NasFile;
     grantFolderPermission(user: AuthenticatedUser, folderId: string, recipientUserId: string, canDownload: boolean, canUpload: boolean, expiresAt?: string, canRename?: boolean, canDelete?: boolean): FolderPermission;
     listFolderPermissions(user: AuthenticatedUser, folderId: string): FolderPermission[];
@@ -603,6 +624,7 @@ export declare class NasService {
     private scanUpload;
     private readQuarantinedItems;
     private writeQuarantinedItems;
+    private assertDiskSpaceAvailable;
     private quarantinePath;
     private contentPath;
     private resolveStoragePath;
@@ -636,6 +658,27 @@ export declare class NasService {
     private guessContentType;
     private syncRecoveryMirrors;
     private findActiveFile;
+    assertOwnsFileForFamilyAlbum(user: AuthenticatedUser, fileId: string): NasFile;
+    listFamilyAlbumItems(user: AuthenticatedUser): (NasFile & {
+        albumCaption?: string;
+        sharedByName: string;
+        addedToAlbumAt: string;
+    })[];
+    buildFilesZip(user: AuthenticatedUser, fileIds: string[]): {
+        filename: string;
+        buffer: Buffer;
+        count: number;
+    };
+    buildFolderZip(user: AuthenticatedUser, folderId: string): {
+        filename: string;
+        buffer: Buffer;
+        count: number;
+    };
+    buildUserDataExportZip(user: AuthenticatedUser): {
+        filename: string;
+        buffer: Buffer;
+        fileCount: number;
+    };
     private findReadableFile;
     private findTrashedFile;
     private findShareableFile;

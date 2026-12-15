@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { spawnSync } from 'child_process';
 import { AuthenticatedUser } from './auth.types';
+import { durableWriteJson } from './durable-fs';
 
 interface BlockDevice {
   name?: string;
@@ -205,7 +206,7 @@ export class StorageSecurityService {
   }
 
   private writeCredentials(records: CredentialRecord[]) {
-    writeFileSync(this.credentialsPath, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 });
+    durableWriteJson(this.credentialsPath, records, 0o600);
   }
 
   private audit(event: string, deviceId: string, actorId: string, result: string) {

@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Req, UnauthorizedException } from '@nestjs/common';
-import { IsIn, IsOptional } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional } from 'class-validator';
 import { Request } from 'express';
 import { Roles } from './auth.decorators';
 import { AuthenticatedUser, Role } from './auth.types';
@@ -9,6 +9,14 @@ class RebuildMirrorDto {
   @IsOptional()
   @IsIn(['hdd', 'pi-local'])
   source?: 'hdd' | 'pi-local';
+
+  @IsOptional()
+  @IsBoolean()
+  preview?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmOverwriteNewer?: boolean;
 }
 
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
@@ -35,7 +43,12 @@ export class RecoveryController {
 
   @Post('rebuild')
   rebuild(@Req() request: AuthenticatedRequest, @Body() body: RebuildMirrorDto) {
-    return this.recoveryService.rebuildFromMirror(this.user(request).id, body.source ?? 'hdd');
+    if (body.preview) {
+      return this.recoveryService.previewRebuild(body.source ?? 'hdd');
+    }
+    return this.recoveryService.rebuildFromMirror(this.user(request).id, body.source ?? 'hdd', {
+      confirmOverwriteNewer: body.confirmOverwriteNewer,
+    });
   }
 
   private user(request: AuthenticatedRequest) {

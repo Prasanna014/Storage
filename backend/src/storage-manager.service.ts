@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { spawnSync } from 'child_process';
+import { durableWriteJson } from './durable-fs';
 
 export interface RegisteredStorage {
   deviceId: string;
@@ -89,5 +90,5 @@ export class StorageManagerService {
   }
 
   private readRegistrations() { return JSON.parse(readFileSync(this.registrationsPath, 'utf8')) as RegisteredStorage[]; }
-  private writeRegistrations(items: RegisteredStorage[]) { writeFileSync(this.registrationsPath, `${JSON.stringify(items, null, 2)}\n`, { mode: 0o600 }); }
+  private writeRegistrations(items: RegisteredStorage[]) { durableWriteJson(this.registrationsPath, items, 0o600); }
 }

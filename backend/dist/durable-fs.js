@@ -25,6 +25,22 @@ function fsyncPath(targetPath) {
         }
     }
 }
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function renameSyncWithRetry(source, target) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+            (0, fs_1.renameSync)(source, target);
+            return;
+        }
+        catch (error) {
+            const code = error?.code;
+            if (attempt === 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
+                throw error;
+            }
+            Atomics.wait(SLEEP_BUF, 0, 0, 25 * (attempt + 1));
+        }
+    }
+}
 function durableWriteText(targetPath, content, mode = 0o600) {
     (0, fs_1.mkdirSync)((0, path_1.dirname)(targetPath), { recursive: true });
     const tmpPath = `${targetPath}.${crypto.randomUUID()}.tmp`;
@@ -35,7 +51,7 @@ function durableWriteText(targetPath, content, mode = 0o600) {
         (0, fs_1.fsyncSync)(fd);
         (0, fs_1.closeSync)(fd);
         fd = undefined;
-        (0, fs_1.renameSync)(tmpPath, targetPath);
+        renameSyncWithRetry(tmpPath, targetPath);
         fsyncPath((0, path_1.dirname)(targetPath));
     }
     catch (error) {
@@ -58,7 +74,7 @@ function durableWriteJson(targetPath, value, mode = 0o600) {
 function durableCommitFile(tempSourcePath, finalDestPath) {
     (0, fs_1.mkdirSync)((0, path_1.dirname)(finalDestPath), { recursive: true });
     fsyncPath(tempSourcePath);
-    (0, fs_1.renameSync)(tempSourcePath, finalDestPath);
+    renameSyncWithRetry(tempSourcePath, finalDestPath);
     fsyncPath(finalDestPath);
     fsyncPath((0, path_1.dirname)(finalDestPath));
 }
@@ -68,7 +84,7 @@ function durableCopyFile(sourcePath, finalDestPath) {
     try {
         (0, fs_1.copyFileSync)(sourcePath, tmpDest, fs_1.constants.COPYFILE_EXCL);
         fsyncPath(tmpDest);
-        (0, fs_1.renameSync)(tmpDest, finalDestPath);
+        renameSyncWithRetry(tmpDest, finalDestPath);
         fsyncPath(finalDestPath);
         fsyncPath((0, path_1.dirname)(finalDestPath));
     }

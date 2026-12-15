@@ -12,6 +12,7 @@ export interface SmartDriveHealth {
     reallocatedSectors: number | null;
     pendingSectors: number | null;
     warningMessage: string | null;
+    smartBridgeLimitation: string | null;
 }
 export declare class HardwareHealthService {
     private readonly recoveryService;
@@ -41,6 +42,11 @@ export declare class HardwareHealthService {
             status: string;
             warning: string | null;
         };
+        mountHealth: {
+            mounted: boolean;
+            readOnly: boolean;
+            fsType: string | null;
+        };
         drives: SmartDriveHealth[];
         warnings: string[];
         powerControlEnabled: boolean;
@@ -57,5 +63,6 @@ export declare class HardwareHealthService {
     private readPiThrottleStatus;
     private inspectSmartDrives;
     private inspectSingleDrive;
+    private inspectMountReadOnly;
     private audit;
 }

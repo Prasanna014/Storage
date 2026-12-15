@@ -10,6 +10,7 @@ export declare class DriveLockService implements OnModuleInit {
     private unlockedInMemory;
     private unlockedAt;
     private unlockedBy;
+    private readonly unlockAttempts;
     constructor(authService: AuthService);
     onModuleInit(): void;
     isLocked(): boolean;

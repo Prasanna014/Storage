@@ -17,8 +17,8 @@ case "${ACTION}" in
     /sbin/shutdown -r now "MyNAS administrator requested safe reboot"
     ;;
   unmount)
-    if [[ -z "${MOUNT_TARGET}" || "${MOUNT_TARGET}" != /mnt/* ]]; then
-      echo "Refusing to unmount path outside /mnt/*" >&2
+    if [[ -z "${MOUNT_TARGET}" || "${MOUNT_TARGET}" != /mnt/* || "${MOUNT_TARGET}" == *".."* ]]; then
+      echo "Refusing to unmount unsafe path outside /mnt/*" >&2
       exit 1
     fi
     sync

@@ -15,6 +15,7 @@ const crypto_1 = require("crypto");
 const fs_1 = require("fs");
 const path_1 = require("path");
 const child_process_1 = require("child_process");
+const durable_fs_1 = require("./durable-fs");
 let StorageManagerService = class StorageManagerService {
     systemRoot = (0, path_1.resolve)(process.env.MYNAS_DATA_ROOT ?? (0, path_1.join)(process.cwd(), 'data'), '.nas-system');
     registrationsPath = (0, path_1.join)(this.systemRoot, 'storage-registrations.json');
@@ -81,7 +82,7 @@ let StorageManagerService = class StorageManagerService {
         return (0, crypto_1.createHash)('sha256').update([device.WWN, device.SERIAL, device.UUID, device.PATH].filter(Boolean).join('|')).digest('hex');
     }
     readRegistrations() { return JSON.parse((0, fs_1.readFileSync)(this.registrationsPath, 'utf8')); }
-    writeRegistrations(items) { (0, fs_1.writeFileSync)(this.registrationsPath, `${JSON.stringify(items, null, 2)}\n`, { mode: 0o600 }); }
+    writeRegistrations(items) { (0, durable_fs_1.durableWriteJson)(this.registrationsPath, items, 0o600); }
 };
 exports.StorageManagerService = StorageManagerService;
 exports.StorageManagerService = StorageManagerService = __decorate([

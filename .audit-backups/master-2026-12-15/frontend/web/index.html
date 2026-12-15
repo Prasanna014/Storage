@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1976e9" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>MyNAS — Your Private Cloud</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- LOGIN / OTP / FORGOT PASSWORD SCREEN -->
+  <section class="login-screen" id="login-screen" aria-label="Sign in to MyNAS">
+    <div class="login-backdrop" aria-hidden="true">
+      <div class="login-orb orb-1"></div>
+      <div class="login-orb orb-2"></div>
+      <div class="login-grid-pattern"></div>
+    </div>
+
+    <div class="login-layout">
+      <div class="login-card">
+        <div class="login-brand">
+          <span class="brand-mark">M</span>
+          <div>
+            <strong>MyNAS</strong>
+            <span class="brand-sub">Your Private Cloud</span>
+          </div>
+        </div>
+        <p class="login-copy">Your files. Your family. Always with you.</p>
+
+        <div class="login-tabs" role="tablist">
+          <button type="button" class="login-tab selected" data-auth-tab="password" role="tab" aria-selected="true">Password</button>
+          <button type="button" class="login-tab" data-auth-tab="otp" role="tab" aria-selected="false">Email / Phone OTP</button>
+          <button type="button" class="login-tab" data-auth-tab="reset" role="tab" aria-selected="false">Forgot Password</button>
+        </div>
+
+        <!-- Tab 1: Password Login -->
+        <form id="login-form" class="auth-form">
+          <label>Username, email, or phone
+            <input id="login-username" name="username" autocomplete="username" placeholder="e.g. ui-admin or mother@example.com" required />
+          </label>
+          <label>Password
+            <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required />
+          </label>
+          <div class="login-options">
+            <label class="checkbox-inline"><input type="checkbox" id="remember-me" checked /> Stay signed in</label>
+            <button type="button" class="text-link" id="go-reset-tab">Forgot password?</button>
+          </div>
+          <p class="form-error" id="login-error" role="alert"></p>
+          <button class="primary-button wide" type="submit" id="login-submit">Sign in</button>
+        </form>
+
+        <!-- Tab 2: OTP Login -->
+        <form id="otp-login-form" class="auth-form" hidden>
+          <label>Username, email, or phone
+            <input id="otp-identifier" name="identifier" placeholder="Email, phone, or username" required />
+          </label>
+          <button type="button" class="secondary-button wide" id="send-login-otp-btn">Send 6-digit OTP</button>
+          <div id="otp-login-step2" class="otp-step2" hidden>
+            <p class="info-banner" id="otp-login-hint"></p>
+            <label>Enter 6-digit code
+              <input id="otp-login-code" name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000" />
+            </label>
+            <button class="primary-button wide" type="submit">Verify &amp; Sign in</button>
+          </div>
+          <p class="form-error" id="otp-login-error" role="alert"></p>
+        </form>
+
+        <!-- Tab 3: Forgot Password (OTP Reset) -->
+        <form id="reset-form" class="auth-form" hidden>
+          <label>Account email, phone, or username
+            <input id="reset-identifier" name="identifier" placeholder="Email, phone, or username" required />
+          </label>
+          <button type="button" class="secondary-button wide" id="send-reset-otp-btn">Send recovery OTP</button>
+          <div id="reset-step2" class="otp-step2" hidden>
+            <p class="info-banner" id="reset-hint"></p>
+            <label>6-digit recovery code
+              <input id="reset-code" name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000" />
+            </label>
+            <label>New password (min 12 characters)
+              <input id="reset-new-password" name="newPassword" type="password" minlength="12" autocomplete="new-password" placeholder="At least 12 characters" />
+            </label>
+            <button class="primary-button wide" type="submit">Reset password</button>
+          </div>
+          <p class="form-error" id="reset-error" role="alert"></p>
+        </form>
+
+        <!-- Tab 4: 60-Second Factory Unboxing Claim Form (auto-shown on unclaimed fresh Pi) -->
+        <form id="claim-form" class="auth-form" hidden>
+          <p class="info-banner" id="claim-banner">Welcome to your new MyNAS Box! Connect your box to Home Wi-Fi and create your Family Admin account.</p>
+          <label id="claim-code-wrap" hidden>Factory Box Sticker PIN (prevents neighbors from claiming your box)
+            <input name="claimCode" id="claim-code-input" placeholder="8-character PIN from sticker" />
+          </label>
+          <div id="setup-wifi-box" class="modal-box" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:12px">📶 Step 1: Connect Box to Your Home Wi-Fi</strong>
+              <button type="button" class="quiet-button sm" id="setup-wifi-scan-btn">Scan Wi-Fi</button>
+            </div>
+            <select id="setup-wifi-select">
+              <option value="">-- Click "Scan Wi-Fi" or type Wi-Fi name below --</option>
+            </select>
+            <div class="two-col">
+              <label>Home Wi-Fi name (SSID)<input id="setup-wifi-ssid" placeholder="e.g. JioFiber_5G" /></label>
+              <label>Home Wi-Fi password<input id="setup-wifi-pass" type="password" placeholder="Wi-Fi password" /></label>
+            </div>
+            <button type="button" class="secondary-button sm" id="setup-wifi-connect-btn">Connect Box to Home Wi-Fi</button>
+            <small id="setup-wifi-msg" style="font-size:11px;color:var(--muted)"></small>
+          </div>
+          <label>Appliance display name
+            <input name="applianceName" value="MyNAS Home" placeholder="e.g. Sharma Family Cloud" required />
+          </label>
+          <div class="two-col">
+            <label>Owner username<input name="username" placeholder="e.g. vijay" required /></label>
+            <label>Display name<input name="displayName" placeholder="e.g. Vijay" required /></label>
+          </div>
+          <div class="two-col">
+            <label>Email (for OTP recovery)<input name="email" type="email" placeholder="owner@example.com" /></label>
+            <label>Phone (optional)<input name="phone" type="tel" placeholder="+919876543210" /></label>
+          </div>
+          <label>Create owner password (min 12 chars)
+            <input name="password" type="password" minlength="12" autocomplete="new-password" required />
+          </label>
+          <p class="form-error" id="claim-error" role="alert"></p>
+          <button class="primary-button wide" type="submit">Claim &amp; Launch MyNAS</button>
+        </form>
+
+        <small class="login-footnote">Don't have an account? Ask your family admin to create one for you.</small>
+      </div>
+
+      <div class="login-hero">
+        <span class="hero-pill">Raspberry Pi 5 Personal Cloud Appliance</span>
+        <h1>Store.<br />Access.<br />Share.<br />Your World.</h1>
+        <p>Photos, videos, documents, and automatic phone backups — stored privately on your own drive at home, accessible from anywhere.</p>
+        <ul class="hero-features">
+          <li>Private per-family-member storage &amp; quotas</li>
+          <li>Dual-resident metadata backup for instant Pi replacement</li>
+          <li>Remote HTTPS access with zero router port forwarding</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN APP SHELL -->
+  <div class="app-shell" id="app-shell">
+    <div class="sidebar-scrim" id="sidebar-scrim"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-top">
+        <a class="brand" href="#dashboard">
+          <span class="brand-mark">M</span>
+          <div>
+            <strong>MyNAS</strong>
+            <small>Your Private Cloud</small>
+          </div>
+        </a>
+        <button type="button" class="icon-button sidebar-close-btn" id="sidebar-close-btn" aria-label="Close sidebar" title="Close sidebar">‹</button>
+      </div>
+
+      <button type="button" class="primary-button sidebar-upload-btn" id="sidebar-upload-btn">+ Upload Files</button>
+      <input id="global-upload-input" type="file" multiple hidden />
+
+      <nav>
+        <a class="nav-link active" href="#dashboard"><span class="nav-ico">⌂</span><span>Home</span></a>
+        <a class="nav-link" href="#files"><span class="nav-ico">▣</span><span>Files</span></a>
+        <a class="nav-link" href="#family-album" id="family-album-link"><span class="nav-ico">🏠</span><span>Family Album</span></a>
+        <a class="nav-link" href="#photos"><span class="nav-ico">▧</span><span>Photos</span></a>
+        <a class="nav-link" href="#videos"><span class="nav-ico">▶</span><span>Videos</span></a>
+        <a class="nav-link" href="#backup" id="backup-link"><span class="nav-ico">📱</span><span>Phone Backup</span></a>
+        <a class="nav-link" href="#ids-vault" id="ids-vault-link"><span class="nav-ico">🪪</span><span>Important IDs</span></a>
+        <a class="nav-link" href="#music" id="music-link"><span class="nav-ico">♪</span><span>Music</span></a>
+        <a class="nav-link" href="#docs" id="docs-link"><span class="nav-ico">▤</span><span>Documents</span></a>
+        <a class="nav-link" href="#shared"><span class="nav-ico">↗</span><span>Shared</span></a>
+        <a class="nav-link" href="#favorites" id="favorites-link"><span class="nav-ico">★</span><span>Favorites</span></a>
+        <a class="nav-link" href="#trash" id="trash-link"><span class="nav-ico">⌫</span><span>Trash</span></a>
+
+        <p class="nav-heading" id="people-heading">People &amp; Access</p>
+        <a class="nav-link" href="#users" id="users-link"><span class="nav-ico">♟</span><span>Users &amp; Guests</span></a>
+        <a class="nav-link" href="#share-links" id="share-links-nav"><span class="nav-ico">⌁</span><span>Share Links</span></a>
+        <a class="nav-link" href="#audit" id="audit-link"><span class="nav-ico">◷</span><span>Audit Logs</span></a>
+        <a class="nav-link" href="#security" id="security-link"><span class="nav-ico">⛨</span><span>Security</span></a>
+
+        <p class="nav-heading" id="appliance-heading">Appliance</p>
+        <a class="nav-link" href="#storage" id="storage-link"><span class="nav-ico">▰</span><span>Storage &amp; Recovery</span></a>
+        <a class="nav-link" href="#health" id="health-link"><span class="nav-ico">◉</span><span>Device Health</span></a>
+        <a class="nav-link" href="#settings" id="settings-link"><span class="nav-ico">⚙</span><span>Remote &amp; Settings</span></a>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebar-storage-mini">
+        <div class="mini-storage-head">
+          <span>Storage</span>
+          <strong id="mini-storage-pct">0%</strong>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="mini-storage-bar" style="width:0%"></div></div>
+        <small id="mini-storage-text">Loading storage...</small>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <button type="button" class="icon-button menu-button" id="menu-toggle" aria-label="Open or close menu" title="Open / Close sidebar">☰</button>
+        <a class="topbar-brand-mini" id="topbar-brand-mini" href="#dashboard" hidden>
+          <span class="brand-mark sm">M</span>
+          <strong>MyNAS</strong>
+        </a>
+
+        <label class="global-search" aria-label="Global search">
+          <span class="search-ico">⌕</span>
+          <input id="search-input" type="search" placeholder="Search files, photos, videos, documents..." />
+          <button type="button" class="clear-search" id="clear-search-btn" hidden aria-label="Clear search">×</button>
+        </label>
+
+        <div class="topbar-right">
+          <span class="nas-pill online" id="nas-status-pill" title="Raspberry Pi NAS Appliance Status">
+            <i class="status-dot"></i>
+            <span id="nas-status-text">Online</span>
+          </span>
+
+          <button type="button" class="top-icon" id="theme-toggle-btn" title="Switch Dark / Light Mode" aria-label="Switch Dark or Light Mode">🌙</button>
+          <button type="button" class="top-icon" id="refresh-button" title="Refresh current view" aria-label="Refresh">↻</button>
+
+          <div class="popover-anchor">
+            <button type="button" class="top-icon" id="notifications-button" title="Notifications" aria-label="Notifications">
+              🔔<span class="badge-dot" id="notif-badge" hidden>0</span>
+            </button>
+            <div class="dropdown-menu wide-menu" id="notifications-menu" hidden>
+              <div class="dropdown-head"><strong>Notifications</strong><button type="button" class="text-link" id="open-security-from-notif">Security</button></div>
+              <div id="notifications-list" class="dropdown-list"><p class="empty-sm">No new notifications.</p></div>
+            </div>
+          </div>
+
+          <div class="popover-anchor">
+            <button type="button" class="profile-button" id="profile-menu-button" aria-haspopup="true" aria-expanded="false">
+              <span class="profile-avatar" id="profile-avatar">A</span>
+              <span class="profile-meta">
+                <strong id="profile-name">Account</strong>
+                <small id="profile-role">Member</small>
+              </span>
+              <span class="caret">⌄</span>
+            </button>
+            <div class="dropdown-menu" id="profile-menu" hidden>
+              <div class="dropdown-user-info" id="profile-menu-summary"></div>
+              <button type="button" class="dropdown-item" id="open-profile-modal-btn">My Profile &amp; OTP Contact</button>
+              <button type="button" class="dropdown-item" id="open-password-modal-btn">Change Password</button>
+              <a class="dropdown-item" href="#settings">Remote Access &amp; Settings</a>
+              <hr class="dropdown-divider" />
+              <button type="button" class="dropdown-item danger" id="logout-button">Sign Out</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Active Upload Progress Tray -->
+      <div class="upload-tray" id="upload-tray" hidden>
+        <div class="upload-tray-head">
+          <strong id="upload-tray-title">Uploading...</strong>
+          <div class="header-actions">
+            <button type="button" class="quiet-button sm" id="pause-upload-btn">Pause</button>
+            <button type="button" class="quiet-button sm" id="cancel-upload-btn">Cancel</button>
+          </div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="upload-tray-bar" style="width:0%"></div></div>
+        <small id="upload-tray-detail"></small>
+      </div>
+
+      <main class="content" id="main-content">
+        <section id="dashboard-view" class="view"></section>
+        <section id="files-view" class="view" hidden></section>
+        <section id="photos-view" class="view" hidden></section>
+        <section id="videos-view" class="view" hidden></section>
+        <section id="management-view" class="view" hidden></section>
+      </main>
+    </div>
+
+    <!-- Floating Multi-Select Gallery Batch Action Bar -->
+    <div class="gp-batch-bar" id="gp-batch-bar" hidden>
+      <strong id="gp-batch-count">0 selected</strong>
+      <div class="gp-batch-actions">
+        <button type="button" class="gp-batch-btn" id="batch-fav-btn">★ Favorite</button>
+        <button type="button" class="gp-batch-btn" id="batch-family-btn">🏠 Family Album</button>
+        <button type="button" class="gp-batch-btn primary" id="batch-zip-btn">⬇ Download ZIP</button>
+        <button type="button" class="gp-batch-btn danger" id="batch-trash-btn">⌫ Trash</button>
+        <button type="button" class="gp-batch-btn" id="batch-clear-btn">✕</button>
+      </div>
+    </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <a href="#dashboard" class="mnav-item" data-mnav="dashboard"><span>⌂</span><small>Home</small></a>
+      <a href="#files" class="mnav-item" data-mnav="files"><span>▣</span><small>Files</small></a>
+      <button type="button" class="mnav-item mnav-upload" id="mobile-upload-btn"><span>+</span><small>Upload</small></button>
+      <a href="#photos" class="mnav-item" data-mnav="photos"><span>▧</span><small>Photos</small></a>
+      <button type="button" class="mnav-item" id="mobile-more-btn"><span>☰</span><small>More</small></button>
+    </nav>
+  </div>
+
+  <!-- TOAST STACK -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <!-- REUSABLE GENERIC ACTION / FORM MODAL -->
+  <dialog class="modal" id="action-modal">
+    <div class="modal-heading">
+      <h2 id="action-modal-title">Action</h2>
+      <button type="button" class="icon-button" id="action-modal-close" aria-label="Close">×</button>
+    </div>
+    <div id="action-modal-body"></div>
+  </dialog>
+
+  <!-- FULLSCREEN MEDIA LIGHTBOX / DOCUMENT PREVIEW MODAL -->
+  <dialog class="modal preview-modal" id="preview-modal">
+    <div class="preview-header">
+      <div class="preview-title-wrap">
+        <strong id="preview-title">Preview</strong>
+        <small id="preview-meta"></small>
+      </div>
+      <div class="preview-controls">
+        <button type="button" class="quiet-button sm" id="preview-prev" hidden>← Prev</button>
+        <button type="button" class="quiet-button sm" id="preview-next" hidden>Next →</button>
+        <button type="button" class="quiet-button sm" id="preview-slideshow">▶ Slideshow</button>
+        <button type="button" class="quiet-button sm" id="preview-info-btn">ⓘ Info</button>
+        <button type="button" class="quiet-button sm" id="preview-download">Download</button>
+        <button type="button" class="icon-button" id="preview-close" aria-label="Close preview">×</button>
+      </div>
+    </div>
+    <div class="preview-body-split">
+      <div class="preview-stage" id="preview-stage"></div>
+      <aside class="preview-info-drawer" id="preview-info-drawer" hidden></aside>
+    </div>
+  </dialog>
+
+  <!-- CREATE USER / DELEGATED TEMP USER MODAL -->
+  <dialog class="modal" id="user-modal">
+    <form id="user-form">
+      <div class="modal-heading">
+        <h2 id="user-modal-title">Add Family Member</h2>
+        <button type="button" class="icon-button" data-close-dialog="user-modal" aria-label="Close">×</button>
+      </div>
+      <div class="two-col">
+        <label>Username
+          <input name="username" placeholder="e.g. mother or guest-rahul" required />
+        </label>
+        <label>Display name
+          <input name="displayName" placeholder="e.g. Mother or Rahul" required />
+        </label>
+      </div>
+      <div class="two-col">
+        <label>Email (optional, for OTP)
+          <input name="email" type="email" placeholder="person@example.com" />
+        </label>
+        <label>Phone (optional, for OTP)
+          <input name="phone" type="tel" placeholder="+919876543210" />
+        </label>
+      </div>
+      <label>Initial password (min 12 chars)
+        <input type="password" name="password" minlength="12" required />
+      </label>
+
+      <!-- Admin can create Permanent Family User or Temporary Guest (Admin promotion is separate & Admin-only) -->
+      <label id="user-role-wrap">Account type
+        <select name="role" id="user-role-select">
+          <option value="FAMILY_USER">Permanent Family Member (No Expiry)</option>
+          <option value="TEMPORARY_USER">Temporary Guest User (Time-Limited)</option>
+        </select>
+      </label>
+
+      <!-- Admin Data Quota Allocation (shown for Admin creating members, shows live remaining pool!) -->
+      <div id="user-quota-wrap" class="modal-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+          <strong>Data Quota Allocation</strong>
+          <span id="quota-pool-left-badge" class="pill info">Loading pool...</span>
+        </div>
+        <small id="quota-pool-summary" style="color:var(--muted);font-size:11px"></small>
+        <label>Assign storage quota (GB) — leave empty for Unlimited
+          <input type="number" name="quotaGb" id="user-quota-gb" min="0" step="1" placeholder="e.g. 250" />
+        </label>
+        <div class="header-actions" id="quota-presets">
+          <button type="button" class="quiet-button sm" data-qgb="50">50 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="100">100 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="250">250 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="500">500 GB</button>
+          <button type="button" class="quiet-button sm" data-qgb="all">Use Remaining</button>
+          <button type="button" class="quiet-button sm" data-qgb="">Unlimited</button>
+        </div>
+        <small id="quota-after-preview" style="font-size:11px;font-weight:600;color:var(--ink-2)"></small>
+      </div>
+
+      <!-- Temporary User Timeline & Shared Private Folders (ONLY displayed for Temporary Users — NEVER for Permanent Users!) -->
+      <div id="user-expiry-wrap" class="modal-box" hidden>
+        <label>Access duration (Timeline)
+          <select name="durationPreset" id="temp-duration-select">
+            <option value="24">24 Hours (1 Day)</option>
+            <option value="48">48 Hours (2 Days)</option>
+            <option value="72">3 Days (72 Hours)</option>
+            <option value="120">5 Days (120 Hours)</option>
+            <option value="168">7 Days (1 Week)</option>
+            <option value="custom">Custom Date &amp; Time...</option>
+          </select>
+        </label>
+        <label id="temp-custom-expiry-wrap" hidden>Custom expiry date &amp; time
+          <input type="datetime-local" name="expiresAt" id="user-expiry-input" />
+        </label>
+        <div style="display:grid;gap:8px">
+          <label>Folder to share (your private folders only)
+            <div class="folder-picker-row">
+              <select id="temp-folder-select" name="tempFolderSelect">
+                <option value="">Loading your folders...</option>
+              </select>
+              <button type="button" class="secondary-button sm" id="temp-add-folder-btn">+ Add Folder</button>
+            </div>
+          </label>
+          <div id="temp-selected-folders" class="chip-list"></div>
+          <small id="temp-folder-hint" style="color:var(--muted);font-size:11px">Pick one of your folders above (or click "+ Add Folder" to share multiple folders for this timeline).</small>
+          <div class="two-col">
+            <label>Share permission
+              <select name="sharePermission">
+                <option value="DOWNLOAD">View &amp; Download</option>
+                <option value="VIEW">View Only</option>
+              </select>
+            </label>
+            <label class="checkbox-inline" style="align-self:end;padding-bottom:8px">
+              <input type="checkbox" name="allowUpload" /> Allow upload to selected folders
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <fieldset class="checkbox-group" id="user-perms-wrap">
+        <legend>Family member permissions</legend>
+        <label class="checkbox-inline"><input type="checkbox" name="canCreateTempUsers" checked /> Can create temporary guest users</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canManageOwnTempUsers" checked /> Can extend/revoke own temporary users</label>
+        <label class="checkbox-inline"><input type="checkbox" name="canCreateShares" checked /> Can create file share links</label>
+      </fieldset>
+      <label class="checkbox-inline" style="padding:2px 0">
+        <input type="checkbox" name="folderEncryptionEnabled" checked />
+        🔒 Protect this member's HDD folder with their personal password (AES-256-GCM when plugged into a laptop)
+      </label>
+      <p id="user-error" class="form-error"></p>
+      <div class="modal-actions">
+        <button type="button" class="quiet-button" data-close-dialog="user-modal">Cancel</button>
+        <button class="primary-button" type="submit" id="user-modal-submit">Create Account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- FIRST-LOGIN PASSWORD SETUP MODAL -->
+  <dialog class="modal" id="password-setup-modal">
+    <form id="password-setup-form">
+      <div class="modal-heading">
+        <h2>Set your personal password</h2>
+      </div>
+      <p class="form-copy">Choose a new password (at least 12 characters) to activate your MyNAS account.</p>
+      <label>New password
+        <input name="password" type="password" minlength="12" autocomplete="new-password" required />
+      </label>
+      <label>Confirm password
+        <input name="confirmPassword" type="password" minlength="12" autocomplete="new-password" required />
+      </label>
+      <p id="password-setup-error" class="form-error"></p>
+      <button class="primary-button wide" type="submit">Activate account</button>
+    </form>
+  </dialog>
+
+  <!-- CHANGE PASSWORD MODAL -->
+  <dialog class="modal" id="change-password-modal">
+    <form id="change-password-form">
+      <div class="modal-heading">
+        <h2>Change password</h2>
+        <button type="button" class="icon-button" data-close-dialog="change-password-modal" aria-label="Close">×</button>
+      </div>
+      <label>Current password
+        <input name="currentPassword" type="password" autocomplete="current-password" required />
+      </label>
+      <label>New password (min 12 characters)
+        <input name="newPassword" type="password" minlength="12" autocomplete="new-password" required />
+      </label>
+      <label>Confirm new password
+        <input name="confirmNewPassword" type="password" minlength="12" autocomplete="new-password" required />
+      </label>
+      <p id="change-password-error" class="form-error"></p>
+      <div class="modal-actions">
+        <button type="button" class="quiet-button" data-close-dialog="change-password-modal">Cancel</button>
+        <button class="primary-button" type="submit">Update password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MY PROFILE / OTP CONTACT MODAL -->
+  <dialog class="modal" id="profile-modal">
+    <form id="profile-form">
+      <div class="modal-heading">
+        <h2>My Profile &amp; OTP Contact</h2>
+        <button type="button" class="icon-button" data-close-dialog="profile-modal" aria-label="Close">×</button>
+      </div>
+      <p class="form-copy">Add your email or phone number to enable Email/Phone OTP sign-in and password recovery.</p>
+      <label>Display name
+        <input name="displayName" id="profile-edit-name" required />
+      </label>
+      <label>Email address
+        <input name="email" id="profile-edit-email" type="email" placeholder="you@example.com" />
+      </label>
+      <label>Phone number
+        <input name="phone" id="profile-edit-phone" type="tel" placeholder="+919876543210" />
+      </label>
+      <p id="profile-error" class="form-error"></p>
+      <div class="modal-actions">
+        <button type="button" class="quiet-button" data-close-dialog="profile-modal">Cancel</button>
+        <button class="primary-button" type="submit">Save Profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- POST-LOGIN STORAGE DRIVE UNLOCK & RESET MODAL (Admin-Only Seagate HDD / SSD Unlock) -->
+  <dialog class="modal" id="drive-unlock-modal">
+    <form id="drive-unlock-form">
+      <div class="modal-heading">
+        <h2 id="drive-unlock-title">🔒 Unlock Storage Drive</h2>
+        <button type="button" class="icon-button" data-close-dialog="drive-unlock-modal" aria-label="Close">×</button>
+      </div>
+      <p class="form-copy" id="drive-unlock-copy">Only the Family Admin unlocks the attached Seagate HDD / SSD once — all other family members then get automatic access without re-entering the drive password.</p>
+      <div id="drive-unlock-admin-fields" style="display:grid;gap:10px">
+        <button type="button" class="secondary-button wide" id="drive-unlock-saved-btn" hidden>🔑 Unlock Using Saved Vault Password</button>
+        <label>Drive password
+          <input id="drive-unlock-password" name="password" type="password" placeholder="Enter drive password" autocomplete="off" />
+        </label>
+        <label class="checkbox-inline"><input type="checkbox" id="drive-unlock-save" name="savePassword" checked /> Save password securely inside MyNAS (AES-256-GCM encrypted)</label>
+        <label class="checkbox-inline"><input type="checkbox" id="drive-unlock-autoboot" name="autoUnlockOnBoot" checked /> Auto-unlock automatically after Raspberry Pi reboot</label>
+        <p id="drive-unlock-error" class="form-error" role="alert"></p>
+        <div class="modal-actions">
+          <button type="button" class="text-link" id="open-drive-reset-from-unlock" style="margin-right:auto">Forgot / Reset drive password?</button>
+          <button class="primary-button" type="submit">Unlock Drive for Family</button>
+        </div>
+      </div>
+      <div id="drive-unlock-member-wait" hidden style="display:grid;gap:10px">
+        <p class="info-banner">Your Family Admin has not unlocked the storage drive yet. You do <strong>not</strong> need the drive password — ask your Admin to unlock it once, then click Check Again.</p>
+        <div class="modal-actions">
+          <button type="button" class="primary-button wide" id="drive-unlock-recheck-btn">↻ Check Again</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/qr.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

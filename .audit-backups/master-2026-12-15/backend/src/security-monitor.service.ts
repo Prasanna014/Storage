@@ -1,0 +1,527 @@
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join, resolve } from 'path';
+import { AuthService } from './auth.service';
+import { Role } from './auth.types';
+import { durableWriteJson } from './durable-fs';
+import { FamilyStorageService } from './family-storage.service';
+import { HardwareHealthService } from './hardware-health.service';
+import { NasService } from './nas.service';
+import { RecoveryService } from './recovery.service';
+
+export interface SecurityAlert {
+  id: string;
+  severity: 'critical' | 'high' | 'warning' | 'info';
+  category:
+    | 'failed_login'
+    | 'user_lifecycle'
+    | 'permission_change'
+    | 'unknown_device'
+    | 'access_anomaly'
+    | 'mass_deletion'
+    | 'network_security'
+    | 'storage_health'
+    | 'hardware_telemetry'
+    | 'backup_status'
+    | 'service_restart'
+    | 'quota';
+  title: string;
+  detail: string;
+  at: string;
+}
+
+interface SecurityChainEntry {
+  seq: number;
+  at: string;
+  actor: string;
+  action: string;
+  detail: string;
+  prevHash: string;
+  entryHash: string;
+}
+
+interface RawAuditEvent {
+  event?: string;
+  at?: string;
+  result?: string;
+  subject?: string;
+  userId?: string;
+  actorId?: string;
+  ipAddress?: string;
+  name?: string;
+  fileId?: string;
+}
+
+interface BootHistoryEntry {
+  startedAt: string;
+  pid: number;
+  uptimePreviousSec?: number;
+}
+
+/**
+ * Automated Security Monitoring Agent for MyNAS.
+ *
+ * Non-negotiable operational guardrails:
+ *  - Read-only monitoring by default.
+ *  - NEVER creates permanent users, modifies user permissions, or deletes user files.
+ *  - NEVER disables the owner's legitimate access (skips IPs with active Admin sessions).
+ *  - NEVER transmits private user data to external AI services.
+ *  - Reversible protective action (temporary IP block) is logged to a SHA-256 hash-chained ledger
+ *    and supports immediate manual Admin override.
+ */
+@Injectable()
+export class SecurityMonitorService implements OnModuleInit, OnModuleDestroy {
+  private readonly root = resolve(process.env.MYNAS_DATA_ROOT ?? join(process.cwd(), 'data'));
+  private readonly systemRoot = join(this.root, '.nas-system');
+  private readonly chainPath = join(this.systemRoot, 'security-chain.jsonl');
+  private readonly bootsPath = join(this.systemRoot, 'service-boots.json');
+  private monitorTimer?: NodeJS.Timeout;
+  private lastSweepAt: string | null = null;
+  private autoProtectEnabled = true;
+
+  constructor(
+    private readonly authService: AuthService,
+    private readonly familyStorage: FamilyStorageService,
+    @Optional() private readonly hardwareHealth?: HardwareHealthService,
+    @Optional() private readonly nasService?: NasService,
+    @Optional() private readonly recoveryService?: RecoveryService,
+  ) {
+    mkdirSync(this.systemRoot, { recursive: true, mode: 0o700 });
+  }
+
+  onModuleInit() {
+    this.recordServiceBoot();
+    this.appendChain('security-agent', 'agent.started', 'readOnlyDefault=true;externalAi=false');
+    this.monitorTimer = setInterval(() => {
+      this.runSweep('scheduled');
+    }, 5 * 60_000);
+    this.monitorTimer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.monitorTimer) clearInterval(this.monitorTimer);
+  }
+
+  setAutoProtect(actorId: string, enabled: boolean) {
+    this.autoProtectEnabled = enabled;
+    this.appendChain(actorId, 'agent.auto_protect_toggled', `enabled=${enabled}`);
+    return { autoProtectEnabled: this.autoProtectEnabled };
+  }
+
+  manualUnblockIp(actorId: string, ipAddress: string) {
+    const res = this.authService.unblockIp(ipAddress, actorId);
+    this.appendChain(actorId, 'agent.manual_unblock_ip', `ip=${ipAddress}`);
+    return res;
+  }
+
+  runSweep(trigger: 'scheduled' | 'manual' = 'manual') {
+    const now = new Date().toISOString();
+    this.lastSweepAt = now;
+    const alerts = this.collectAllAlerts();
+    const highCount = alerts.filter((a) => a.severity === 'critical' || a.severity === 'high').length;
+    this.appendChain('security-agent', 'agent.sweep_completed', `trigger=${trigger};totalAlerts=${alerts.length};highOrCritical=${highCount}`);
+    return {
+      sweptAt: now,
+      totalAlerts: alerts.length,
+      highOrCriticalCount: highCount,
+      alerts,
+    };
+  }
+
+  status() {
+    const alerts = this.collectAllAlerts();
+    const chainCheck = this.verifyAuditChain();
+    const boots = this.readBoots();
+    const blockedIps = this.authService.listBlockedIps();
+    const recentRestartsLastHour = boots.filter(
+      (b) => Date.now() - new Date(b.startedAt).getTime() <= 3600_000,
+    ).length;
+
+    return {
+      agent: {
+        active: true,
+        mode: this.autoProtectEnabled ? 'read-only-monitor+reversible-ip-block' : 'read-only-monitor',
+        autoProtectEnabled: this.autoProtectEnabled,
+        externalAiDataSharing: false,
+        canModifyPermissions: false,
+        canCreateUsers: false,
+        canDeleteUserFiles: false,
+        protectsOwnerAccess: true,
+        lastSweepAt: this.lastSweepAt ?? new Date().toISOString(),
+      },
+      auditChain: chainCheck,
+      serviceStability: {
+        totalRecordedStarts: boots.length,
+        startsInLastHour: recentRestartsLastHour,
+        unexpectedRestartAlert: recentRestartsLastHour >= 4,
+        latestStartedAt: boots[0]?.startedAt ?? null,
+      },
+      blockedIps,
+      alertCounts: {
+        critical: alerts.filter((a) => a.severity === 'critical').length,
+        high: alerts.filter((a) => a.severity === 'high').length,
+        warning: alerts.filter((a) => a.severity === 'warning').length,
+        info: alerts.filter((a) => a.severity === 'info').length,
+      },
+      alerts: alerts.slice(0, 80),
+    };
+  }
+
+  collectAllAlerts(): SecurityAlert[] {
+    const events = this.readAllAuditEvents();
+    const nowMs = Date.now();
+    const alerts: SecurityAlert[] = [];
+    const mkId = (prefix: string, idx: number, at?: string) => `${prefix}-${idx}-${at || nowMs}`;
+
+    // 1. Failed login attempts & suspicious IP bursts
+    const failedLogins = events.filter((e) => e.event === 'auth.login_failed');
+    const recentFailed = failedLogins.filter((e) => e.at && nowMs - new Date(e.at).getTime() <= 24 * 3600_000);
+    const failuresByIp = new Map<string, number>();
+    for (const f of recentFailed) {
+      const ip = f.ipAddress || 'unknown';
+      failuresByIp.set(ip, (failuresByIp.get(ip) ?? 0) + 1);
+    }
+    for (const [ip, count] of failuresByIp.entries()) {
+      if (count >= 5) {
+        alerts.push({
+          id: mkId('net-spray', count, ip),
+          severity: count >= 10 ? 'high' : 'warning',
+          category: 'network_security',
+          title: `Suspicious login burst from ${ip}`,
+          detail: `${count} failed sign-in attempts in the last 24 hours from IP ${ip}.`,
+          at: new Date(nowMs).toISOString(),
+        });
+      }
+    }
+    recentFailed.slice(-10).reverse().forEach((e, idx) => {
+      alerts.push({
+        id: mkId('fail-login', idx, e.at),
+        severity: 'warning',
+        category: 'failed_login',
+        title: 'Failed sign-in attempt',
+        detail: `Identifier: ${e.subject ?? 'unknown'}${e.ipAddress ? ` · IP: ${e.ipAddress}` : ''}`,
+        at: e.at ?? new Date(nowMs).toISOString(),
+      });
+    });
+
+    // 2. Permanent & temporary user creation + permission changes
+    const userEvents = events
+      .filter((e) => ['user.created', 'user.temp_created', 'user.updated', 'user.deleted', 'user.password_reset'].includes(e.event ?? ''))
+      .filter((e) => e.at && nowMs - new Date(e.at).getTime() <= 7 * 86400_000)
+      .slice(-12)
+      .reverse();
+    userEvents.forEach((e, idx) => {
+      const isPermOrAdmin = e.event === 'user.created' || (e.result || '').includes('role=ADMIN');
+      alerts.push({
+        id: mkId('user-ev', idx, e.at),
+        severity: isPermOrAdmin ? 'high' : 'info',
+        category: e.event === 'user.updated' ? 'permission_change' : 'user_lifecycle',
+        title: e.event === 'user.created'
+          ? 'New permanent user account created'
+          : e.event === 'user.temp_created'
+            ? 'Temporary guest account created'
+            : e.event === 'user.updated'
+              ? 'User role or permissions changed'
+              : `Account event: ${e.event}`,
+        detail: `${e.result ?? ''}${e.ipAddress ? ` · IP: ${e.ipAddress}` : ''}`,
+        at: e.at ?? new Date(nowMs).toISOString(),
+      });
+    });
+
+    // 3. Temporary account expiration monitor (expired or expiring within 24h)
+    try {
+      for (const u of this.authService.listUsers()) {
+        if (u.role !== Role.TEMPORARY_USER || !u.expiresAt) continue;
+        const expMs = new Date(u.expiresAt).getTime();
+        if (u.enabled && expMs <= nowMs) {
+          alerts.push({
+            id: mkId('temp-exp', 0, u.id),
+            severity: 'info',
+            category: 'user_lifecycle',
+            title: `Temporary guest expired: @${u.username}`,
+            detail: `Access expired automatically at ${u.expiresAt}. Account is blocked from sign-in.`,
+            at: u.expiresAt,
+          });
+        } else if (u.enabled && expMs - nowMs <= 24 * 3600_000) {
+          alerts.push({
+            id: mkId('temp-soon', 1, u.id),
+            severity: 'info',
+            category: 'user_lifecycle',
+            title: `Temporary guest expiring soon: @${u.username}`,
+            detail: `Expires at ${u.expiresAt}.`,
+            at: new Date(nowMs).toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // 4. Unknown / new device logins
+    const newDevices = events
+      .filter((e) => e.event === 'auth.new_device_seen')
+      .filter((e) => e.at && nowMs - new Date(e.at).getTime() <= 7 * 86400_000)
+      .slice(-10)
+      .reverse();
+    newDevices.forEach((e, idx) => {
+      alerts.push({
+        id: mkId('new-dev', idx, e.at),
+        severity: 'warning',
+        category: 'unknown_device',
+        title: 'New / unrecognized device signed in',
+        detail: `${e.result ?? 'Device'} · User: ${e.subject ?? 'unknown'}${e.ipAddress ? ` · IP: ${e.ipAddress}` : ''}`,
+        at: e.at ?? new Date(nowMs).toISOString(),
+      });
+    });
+
+    // 5. Unusual file access denied bursts (>= 5 denials in 15 min)
+    const recentDenials = events.filter(
+      (e) => e.event === 'file.access_denied' && e.at && nowMs - new Date(e.at).getTime() <= 15 * 60_000,
+    );
+    if (recentDenials.length >= 5) {
+      alerts.push({
+        id: mkId('denied-burst', recentDenials.length),
+        severity: 'high',
+        category: 'access_anomaly',
+        title: 'Unusual unauthorized file access burst',
+        detail: `${recentDenials.length} denied file access attempts detected in the last 15 minutes.`,
+        at: recentDenials[recentDenials.length - 1]?.at ?? new Date(nowMs).toISOString(),
+      });
+    }
+
+    // 6. Mass file deletion / trash burst (>= 10 deletions in 5 min — ransomware / accidental wipe indicator)
+    const recentDeletes = events.filter(
+      (e) => (e.event === 'file.trashed' || e.event === 'file.permanently_deleted') && e.at && nowMs - new Date(e.at).getTime() <= 5 * 60_000,
+    );
+    if (recentDeletes.length >= 10) {
+      alerts.push({
+        id: mkId('mass-del', recentDeletes.length),
+        severity: 'critical',
+        category: 'mass_deletion',
+        title: 'Mass file deletion activity detected!',
+        detail: `${recentDeletes.length} file deletions occurred within 5 minutes. Inspect Trash & Audit Logs immediately.`,
+        at: recentDeletes[recentDeletes.length - 1]?.at ?? new Date(nowMs).toISOString(),
+      });
+    }
+
+    // 7. Storage health, SMART wear, CPU temp, RAM, & Pi under-voltage
+    try {
+      const hw = this.hardwareHealth?.health();
+      if (hw) {
+        for (const w of hw.warnings) {
+          alerts.push({
+            id: mkId('hw-warn', alerts.length),
+            severity: w.toLowerCase().includes('failed') ? 'critical' : 'warning',
+            category: w.toLowerCase().includes('drive') || w.toLowerCase().includes('sector') ? 'storage_health' : 'hardware_telemetry',
+            title: 'Appliance hardware warning',
+            detail: w,
+            at: hw.checkedAt,
+          });
+        }
+        if (hw.memory.usedPercent >= 90) {
+          alerts.push({
+            id: mkId('ram-high', hw.memory.usedPercent),
+            severity: 'warning',
+            category: 'hardware_telemetry',
+            title: 'High Raspberry Pi RAM usage',
+            detail: `Memory usage is at ${hw.memory.usedPercent}%.`,
+            at: hw.checkedAt,
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // Check storage disconnected / read-only / disk-full blocks
+    const recentDiskFull = events.filter(
+      (e) => e.event === 'storage.disk_full_blocked' && e.at && nowMs - new Date(e.at).getTime() <= 24 * 3600_000,
+    );
+    if (recentDiskFull.length > 0) {
+      alerts.push({
+        id: mkId('disk-full', recentDiskFull.length),
+        severity: 'critical',
+        category: 'storage_health',
+        title: 'Storage drive nearly full — uploads paused safely',
+        detail: `${recentDiskFull.length} upload(s) blocked to prevent filesystem corruption.`,
+        at: recentDiskFull[recentDiskFull.length - 1]?.at ?? new Date(nowMs).toISOString(),
+      });
+    }
+
+    // 8. Backup failures & dual-mirror drift
+    const recentBackupFails = events
+      .filter((e) => e.event === 'backup.failed' && e.at && nowMs - new Date(e.at).getTime() <= 7 * 86400_000)
+      .slice(-5)
+      .reverse();
+    recentBackupFails.forEach((e, idx) => {
+      alerts.push({
+        id: mkId('bak-fail', idx, e.at),
+        severity: 'high',
+        category: 'backup_status',
+        title: 'Backup job failed',
+        detail: `${e.name ?? 'Backup failed'} (Job: ${e.fileId ?? 'unknown'})`,
+        at: e.at ?? new Date(nowMs).toISOString(),
+      });
+    });
+
+    try {
+      const recStatus = this.recoveryService?.status();
+      if (recStatus && !recStatus.inSync) {
+        alerts.push({
+          id: mkId('mirror-drift', 0),
+          severity: 'warning',
+          category: 'backup_status',
+          title: 'Dual-resident metadata mirrors out of sync',
+          detail: 'External HDD mirror and Raspberry Pi local mirror differ. Run Sync in Storage & Recovery.',
+          at: new Date(nowMs).toISOString(),
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // 9. Unexpected service restarts (>= 4 starts in 1 hour)
+    const boots = this.readBoots();
+    const startsLastHour = boots.filter((b) => nowMs - new Date(b.startedAt).getTime() <= 3600_000);
+    if (startsLastHour.length >= 4) {
+      alerts.push({
+        id: mkId('restart-loop', startsLastHour.length),
+        severity: 'high',
+        category: 'service_restart',
+        title: 'Frequent unexpected service restarts detected',
+        detail: `MyNAS started ${startsLastHour.length} times in the past hour. Check power supply stability and systemd logs.`,
+        at: startsLastHour[0]?.startedAt ?? new Date(nowMs).toISOString(),
+      });
+    }
+
+    // 10. Per-user quota warnings (< 10% remaining)
+    try {
+      for (const { user, usage } of this.familyStorage.familySummary().users) {
+        if (usage.quotaBytes !== null && usage.remainingBytes !== null && usage.quotaBytes > 0 && usage.remainingBytes / usage.quotaBytes <= 0.1) {
+          alerts.push({
+            id: mkId('quota', 0, user.id),
+            severity: 'warning',
+            category: 'quota',
+            title: 'Member storage quota nearly full',
+            detail: `${user.displayName} (@${user.username}) has ${usage.remainingBytes} bytes remaining.`,
+            at: new Date(nowMs).toISOString(),
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // 11. Active automated IP blocks
+    for (const blk of this.authService.listBlockedIps()) {
+      alerts.push({
+        id: mkId('ip-blk', 0, blk.ipAddress),
+        severity: 'high',
+        category: 'network_security',
+        title: `IP temporarily blocked: ${blk.ipAddress}`,
+        detail: `${blk.reason} · Expires ${blk.expiresAt} (manual override available).`,
+        at: blk.blockedAt,
+      });
+    }
+
+    const weight = { critical: 4, high: 3, warning: 2, info: 1 };
+    return alerts.sort((a, b) => (weight[b.severity] - weight[a.severity]) || String(b.at).localeCompare(String(a.at)));
+  }
+
+  /**
+   * Append a SHA-256 hash-chained record so silent log tampering or truncation is detectable.
+   */
+  appendChain(actor: string, action: string, detail: string) {
+    try {
+      const existing = this.readChainEntries();
+      const prev = existing[existing.length - 1];
+      const seq = prev ? prev.seq + 1 : 1;
+      const prevHash = prev ? prev.entryHash : 'GENESIS';
+      const at = new Date().toISOString();
+      const body = `${seq}|${at}|${actor}|${action}|${detail}|${prevHash}`;
+      const entryHash = createHash('sha256').update(body, 'utf8').digest('hex');
+      const entry: SecurityChainEntry = { seq, at, actor, action, detail, prevHash, entryHash };
+      writeFileSync(this.chainPath, `${JSON.stringify(entry)}\n`, { mode: 0o600, flag: 'a' });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  verifyAuditChain(): { intact: boolean; entryCount: number; latestHash: string | null; brokenAtSeq: number | null } {
+    const entries = this.readChainEntries();
+    let expectedPrev = 'GENESIS';
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      const expectedSeq = i + 1;
+      const body = `${e.seq}|${e.at}|${e.actor}|${e.action}|${e.detail}|${e.prevHash}`;
+      const computed = createHash('sha256').update(body, 'utf8').digest('hex');
+      if (e.seq !== expectedSeq || e.prevHash !== expectedPrev || e.entryHash !== computed) {
+        return { intact: false, entryCount: entries.length, latestHash: entries[entries.length - 1]?.entryHash ?? null, brokenAtSeq: e.seq };
+      }
+      expectedPrev = e.entryHash;
+    }
+    return {
+      intact: true,
+      entryCount: entries.length,
+      latestHash: entries[entries.length - 1]?.entryHash ?? null,
+      brokenAtSeq: null,
+    };
+  }
+
+  private recordServiceBoot() {
+    try {
+      const prev = this.readBoots();
+      const next: BootHistoryEntry[] = [{ startedAt: new Date().toISOString(), pid: process.pid }, ...prev].slice(0, 50);
+      durableWriteJson(this.bootsPath, next, 0o600);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private readBoots(): BootHistoryEntry[] {
+    if (!existsSync(this.bootsPath)) return [];
+    try {
+      return JSON.parse(readFileSync(this.bootsPath, 'utf8')) as BootHistoryEntry[];
+    } catch {
+      return [];
+    }
+  }
+
+  private readChainEntries(): SecurityChainEntry[] {
+    if (!existsSync(this.chainPath)) return [];
+    try {
+      return readFileSync(this.chainPath, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as SecurityChainEntry);
+    } catch {
+      return [];
+    }
+  }
+
+  private readAllAuditEvents(): RawAuditEvent[] {
+    const paths = [
+      join(this.root, '.mynas-auth-audit.jsonl'),
+      join(this.root, '.mynas-audit.jsonl'),
+      join(this.systemRoot, 'storage-security-audit.jsonl'),
+    ];
+    const events: RawAuditEvent[] = [];
+    for (const p of paths) {
+      if (!existsSync(p)) continue;
+      try {
+        for (const line of readFileSync(p, 'utf8').split('\n')) {
+          if (!line.trim()) continue;
+          try {
+            events.push(JSON.parse(line) as RawAuditEvent);
+          } catch {
+            // Skip malformed line safely
+          }
+        }
+      } catch {
+        // Skip unreadable log safely
+      }
+    }
+    return events;
+  }
+}

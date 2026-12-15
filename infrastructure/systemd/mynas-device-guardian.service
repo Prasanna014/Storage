@@ -1,0 +1,32 @@
+[Unit]
+Description=MyNAS Device Guardian (Independent Deterministic Security Agent)
+Documentation=file:///opt/mynas/DEVICE_GUARDIAN_AUDIT.md
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mynas
+Group=mynas
+WorkingDirectory=/opt/mynas
+EnvironmentFile=-/etc/mynas/mynas.env
+Environment=MYNAS_GUARDIAN_INTERVAL_SEC=30
+Environment=MYNAS_GUARDIAN_FALLBACK_DIR=/var/lib/mynas-guardian
+ExecStart=/usr/bin/node /usr/local/lib/mynas/mynas-device-guardian.js
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=10
+MemoryMax=96M
+CPUQuota=15%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/mnt/mynas-data /var/lib/mynas /var/lib/mynas-guardian
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mynas-device-guardian
+
+[Install]
+WantedBy=multi-user.target

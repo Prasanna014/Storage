@@ -36,15 +36,20 @@ let UserVaultService = UserVaultService_1 = class UserVaultService {
     filesRoot = (0, path_1.join)(this.root, 'files');
     systemRoot = (0, path_1.join)(this.root, '.nas-system');
     vaultsIndexPath = (0, path_1.join)(this.systemRoot, 'user-vaults.json');
+    pinsPath = (0, path_1.join)(this.systemRoot, 'user-pins.json');
     piLocalRoot = (0, path_1.resolve)(process.env.MYNAS_LOCAL_METADATA_BACKUP_ROOT?.trim()
         || (0, path_1.join)((0, path_1.dirname)(this.root), '.mynas-pi-metadata-mirror'));
     applianceKeysPath = (0, path_1.join)(this.piLocalRoot, 'appliance-vault-keys.json');
     dekCache = new Map();
+    pinAttempts = new Map();
     constructor() {
         (0, fs_1.mkdirSync)(this.filesRoot, { recursive: true });
         (0, fs_1.mkdirSync)(this.systemRoot, { recursive: true, mode: 0o700 });
         if (!(0, fs_1.existsSync)(this.vaultsIndexPath)) {
             (0, durable_fs_1.durableWriteJson)(this.vaultsIndexPath, [], 0o600);
+        }
+        if (!(0, fs_1.existsSync)(this.pinsPath)) {
+            (0, durable_fs_1.durableWriteJson)(this.pinsPath, [], 0o600);
         }
         try {
             (0, fs_1.mkdirSync)(this.piLocalRoot, { recursive: true, mode: 0o700 });
@@ -655,8 +660,83 @@ let UserVaultService = UserVaultService_1 = class UserVaultService {
         }
     }
     deriveApplianceMasterKey() {
-        const raw = process.env.MYNAS_STORAGE_MASTER_KEY?.trim() || process.env.JWT_SECRET?.trim() || 'mynas-local-appliance-vault';
+        const raw = process.env.MYNAS_STORAGE_MASTER_KEY?.trim() || process.env.JWT_SECRET?.trim();
+        if (!raw) {
+            if (process.env.NODE_ENV === 'production') {
+                throw new common_1.ServiceUnavailableException('MYNAS_STORAGE_MASTER_KEY must be configured in production');
+            }
+            return (0, crypto_1.createHash)('sha256').update('mynas-user-vault-v1:dev-only', 'utf8').digest();
+        }
         return (0, crypto_1.createHash)('sha256').update(`mynas-user-vault-v1:${raw}`, 'utf8').digest();
+    }
+    hasIdsPin(userId) {
+        return this.readPins().some((p) => p.userId === userId);
+    }
+    getIdsPinStatus(userId) {
+        const state = this.pinAttempts.get(userId);
+        const lockedUntil = state && state.lockUntilMs > Date.now() ? new Date(state.lockUntilMs).toISOString() : null;
+        return {
+            configured: this.hasIdsPin(userId),
+            lockedOut: Boolean(lockedUntil),
+            lockedUntil,
+            failedAttempts: state?.count ?? 0,
+        };
+    }
+    setIdsPin(userId, pin, currentPin, bypassCurrentCheck = false) {
+        const clean = (pin ?? '').trim();
+        if (!/^\d{4,6}$/.test(clean)) {
+            throw new common_1.BadRequestException('Private IDs Vault PIN must be 4 to 6 digits');
+        }
+        if (this.hasIdsPin(userId) && !bypassCurrentCheck) {
+            if (!currentPin) {
+                throw new common_1.UnauthorizedException('Enter your current PIN to change it, or use Forgot PIN recovery');
+            }
+            if (!this.verifyIdsPin(userId, currentPin)) {
+                throw new common_1.UnauthorizedException('Current Private IDs Vault PIN is incorrect');
+            }
+        }
+        const salt = (0, crypto_1.randomBytes)(16).toString('hex');
+        const hash = (0, crypto_1.pbkdf2Sync)(clean, salt, 60_000, 32, 'sha256').toString('hex');
+        const next = this.readPins().filter((p) => p.userId !== userId);
+        next.push({ userId, salt, hash, updatedAt: new Date().toISOString() });
+        (0, durable_fs_1.durableWriteJson)(this.pinsPath, next, 0o600);
+        this.pinAttempts.delete(userId);
+        return { configured: true };
+    }
+    verifyIdsPin(userId, pin) {
+        const state = this.pinAttempts.get(userId);
+        if (state && state.lockUntilMs > Date.now()) {
+            const minsLeft = Math.max(1, Math.ceil((state.lockUntilMs - Date.now()) / 60_000));
+            throw new common_1.HttpException(`Too many incorrect PIN attempts. Try again in ${minsLeft} minute(s) or use Forgot PIN recovery.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+        }
+        const rec = this.readPins().find((p) => p.userId === userId);
+        if (!rec)
+            return false;
+        const candidate = Buffer.from((0, crypto_1.pbkdf2Sync)((pin ?? '').trim(), rec.salt, 60_000, 32, 'sha256').toString('hex'), 'hex');
+        const expected = Buffer.from(rec.hash, 'hex');
+        const ok = candidate.length === expected.length && (0, crypto_1.timingSafeEqual)(candidate, expected);
+        if (ok) {
+            this.pinAttempts.delete(userId);
+            return true;
+        }
+        const wasExpiredLock = Boolean(state && state.lockUntilMs > 0 && state.lockUntilMs <= Date.now());
+        const nextCount = (wasExpiredLock ? 0 : (state?.count ?? 0)) + 1;
+        const lockUntilMs = nextCount >= 5 ? Date.now() + 5 * 60_000 : 0;
+        this.pinAttempts.set(userId, { count: nextCount, lockUntilMs });
+        if (lockUntilMs > 0) {
+            throw new common_1.HttpException('Too many incorrect PIN attempts (5/5). Vault PIN locked for 5 minutes — use Forgot PIN recovery if needed.', common_1.HttpStatus.TOO_MANY_REQUESTS);
+        }
+        return false;
+    }
+    readPins() {
+        if (!(0, fs_1.existsSync)(this.pinsPath))
+            return [];
+        try {
+            return JSON.parse((0, fs_1.readFileSync)(this.pinsPath, 'utf8'));
+        }
+        catch {
+            return [];
+        }
     }
     readVaultRecords() {
         if (!(0, fs_1.existsSync)(this.vaultsIndexPath))

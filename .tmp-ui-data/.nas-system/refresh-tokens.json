@@ -1,0 +1,28 @@
+[
+  {
+    "id": "251f45de-46b8-48ec-a987-6cd317d9b1b0",
+    "familyId": "41659277-9d37-4909-a562-860921ab6300",
+    "tokenHash": "25efd69b6f0f097caf6b989df4831e1bd4fb33a5fe07cac3d9bc4334eb56d0f1",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "deviceId": null,
+    "deviceName": "Windows PC · Client",
+    "sessionVersion": 0,
+    "createdAt": "2026-12-15T14:07:47.594Z",
+    "expiresAt": "2026-12-29T14:07:47.594Z",
+    "usedAt": null,
+    "revokedAt": null
+  },
+  {
+    "id": "9d5c35dd-94cb-475e-baf0-a3ae89f3f0d1",
+    "familyId": "5042d0a3-f896-482a-9f38-546855ddad1e",
+    "tokenHash": "e5f9eaa6d80fa4dfb07c73faabfaa7323bc6b25e8e42f2c673f33bee04bf90b9",
+    "userId": "d4d24920-0fdb-4e19-bdb5-ec0703cd9dff",
+    "deviceId": null,
+    "deviceName": "Windows PC · Edge",
+    "sessionVersion": 0,
+    "createdAt": "2026-12-15T13:59:29.213Z",
+    "expiresAt": "2026-12-29T13:59:29.213Z",
+    "usedAt": null,
+    "revokedAt": null
+  }
+]

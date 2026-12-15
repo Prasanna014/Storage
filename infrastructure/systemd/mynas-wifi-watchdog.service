@@ -1,0 +1,13 @@
+[Unit]
+Description=MyNAS automatic Wi-Fi setup hotspot watchdog
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/mynas/mynas-wifi-watchdog.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,11 @@ export declare class HardwareHealthController {
             status: string;
             warning: string | null;
         };
+        mountHealth: {
+            mounted: boolean;
+            readOnly: boolean;
+            fsType: string | null;
+        };
         drives: import("./hardware-health.service").SmartDriveHealth[];
         warnings: string[];
         powerControlEnabled: boolean;

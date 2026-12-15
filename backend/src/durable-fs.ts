@@ -31,6 +31,23 @@ export function fsyncPath(targetPath: string) {
   }
 }
 
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function renameSyncWithRetry(source: string, target: string) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (attempt === 5 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
+        throw error;
+      }
+      Atomics.wait(SLEEP_BUF, 0, 0, 25 * (attempt + 1));
+    }
+  }
+}
+
 /**
  * Flushes a writable file descriptor before closing (strongest guarantee on Windows & Linux USB drives).
  */
@@ -44,7 +61,7 @@ export function durableWriteText(targetPath: string, content: string, mode = 0o6
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    renameSync(tmpPath, targetPath);
+    renameSyncWithRetry(tmpPath, targetPath);
     fsyncPath(dirname(targetPath));
   } catch (error) {
     if (fd !== undefined) {
@@ -65,7 +82,7 @@ export function durableWriteJson(targetPath: string, value: unknown, mode = 0o60
 export function durableCommitFile(tempSourcePath: string, finalDestPath: string) {
   mkdirSync(dirname(finalDestPath), { recursive: true });
   fsyncPath(tempSourcePath);
-  renameSync(tempSourcePath, finalDestPath);
+  renameSyncWithRetry(tempSourcePath, finalDestPath);
   fsyncPath(finalDestPath);
   fsyncPath(dirname(finalDestPath));
 }
@@ -80,7 +97,7 @@ export function durableCopyFile(sourcePath: string, finalDestPath: string) {
   try {
     copyFileSync(sourcePath, tmpDest, constants.COPYFILE_EXCL);
     fsyncPath(tmpDest);
-    renameSync(tmpDest, finalDestPath);
+    renameSyncWithRetry(tmpDest, finalDestPath);
     fsyncPath(finalDestPath);
     fsyncPath(dirname(finalDestPath));
   } catch (error) {

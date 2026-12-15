@@ -18,6 +18,7 @@ export interface SmartDriveHealth {
   reallocatedSectors: number | null;
   pendingSectors: number | null;
   warningMessage: string | null;
+  smartBridgeLimitation: string | null;
 }
 
 @Injectable()
@@ -41,8 +42,12 @@ export class HardwareHealthService {
       warning: null as string | null,
     };
     const drives = isLinux ? this.inspectSmartDrives() : [];
+    const mountHealth = isLinux ? this.inspectMountReadOnly() : { mounted: existsSync(this.root), readOnly: false, fsType: null as string | null };
     const warnings: string[] = [];
 
+    if (mountHealth.readOnly) {
+      warnings.push(`CRITICAL: Storage filesystem at ${this.root} (${mountHealth.fsType ?? 'unknown'}) remounted READ-ONLY. Halt writes and inspect drive health immediately.`);
+    }
     if (cpuTempC !== null && cpuTempC >= 80) {
       warnings.push(`High Raspberry Pi CPU temperature (${cpuTempC.toFixed(1)}°C). Ensure active cooling or heatsink airflow.`);
     }
@@ -69,6 +74,7 @@ export class HardwareHealthService {
       },
       cpuTempC,
       power: powerTelemetry,
+      mountHealth,
       drives,
       warnings,
       powerControlEnabled: isLinux && process.env.MYNAS_POWER_CONTROL_ENABLED === 'true',
@@ -197,10 +203,23 @@ export class HardwareHealthService {
       reallocatedSectors: null,
       pendingSectors: null,
       warningMessage: null,
+      smartBridgeLimitation: null,
     };
 
-    const smart = spawnSync('smartctl', ['-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
-    if (smart.error || !smart.stdout) return base;
+    let smart = spawnSync('smartctl', ['-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
+    // Many USB-to-SATA bridges on external HDD/SSD enclosures require explicit `-d sat` passthrough
+    if ((smart.error || smart.status !== 0 || !smart.stdout) && disk.tran === 'usb') {
+      const satTry = spawnSync('smartctl', ['-d', 'sat', '-j', '-H', '-A', device], { encoding: 'utf8', timeout: 8_000, windowsHide: true });
+      if (!satTry.error && satTry.stdout) smart = satTry;
+    }
+    if (smart.error || !smart.stdout) {
+      return {
+        ...base,
+        smartBridgeLimitation: disk.tran === 'usb'
+          ? 'This USB-to-SATA enclosure bridge does not expose SMART telemetry to Linux smartctl (even with -d sat).'
+          : 'SMART telemetry unavailable on this block device or smartmontools is not permitted.',
+      };
+    }
     try {
       const data = JSON.parse(smart.stdout) as {
         smart_status?: { passed?: boolean };
@@ -226,6 +245,10 @@ export class HardwareHealthService {
         warningMessage = `High drive temperature (${temp}°C). Improve ventilation around the HDD enclosure.`;
       }
 
+      const smartBridgeLimitation = smartStatus === 'UNAVAILABLE' && disk.tran === 'usb'
+        ? 'USB-to-SATA enclosure bridge did not report SMART health status; monitor capacity and I/O errors separately.'
+        : null;
+
       return {
         ...base,
         smartStatus,
@@ -234,10 +257,28 @@ export class HardwareHealthService {
         reallocatedSectors: reallocated,
         pendingSectors: pending,
         warningMessage,
+        smartBridgeLimitation,
       };
     } catch {
-      return base;
+      return {
+        ...base,
+        smartBridgeLimitation: disk.tran === 'usb'
+          ? 'USB-to-SATA bridge returned unreadable SMART payload.'
+          : 'Unable to parse smartctl JSON output.',
+      };
     }
+  }
+
+  private inspectMountReadOnly(): { mounted: boolean; readOnly: boolean; fsType: string | null } {
+    const mp = spawnSync('mountpoint', ['-q', this.root], { timeout: 3_000, windowsHide: true });
+    const fm = spawnSync('findmnt', ['-n', '-o', 'FSTYPE,OPTIONS', '--target', this.root], { encoding: 'utf8', timeout: 3_000, windowsHide: true });
+    if (fm.error || fm.status !== 0 || !fm.stdout) {
+      return { mounted: mp.status === 0, readOnly: false, fsType: null };
+    }
+    const parts = fm.stdout.trim().split(/\s+/);
+    const fsType = parts[0] || null;
+    const opts = (parts[1] || '').split(',');
+    return { mounted: mp.status === 0, readOnly: opts.includes('ro'), fsType };
   }
 
   private audit(event: string, userId: string, fileId: string, name: string) {

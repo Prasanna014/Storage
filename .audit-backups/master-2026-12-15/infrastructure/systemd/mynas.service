@@ -1,0 +1,25 @@
+[Unit]
+Description=MyNAS private cloud appliance
+After=network-online.target local-fs.target
+Wants=network-online.target
+ConditionPathIsDirectory=@DATA_ROOT@
+@MOUNT_CONDITION@
+
+[Service]
+Type=simple
+User=mynas
+Group=mynas
+WorkingDirectory=@INSTALL_ROOT@/backend
+EnvironmentFile=/etc/mynas/mynas.env
+ExecStart=/usr/bin/node @INSTALL_ROOT@/backend/dist/main.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=@DATA_ROOT@ @PI_METADATA_MIRROR@ -@BACKUP_ROOT@
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

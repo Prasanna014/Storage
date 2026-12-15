@@ -32,6 +32,8 @@ let RecoveryService = class RecoveryService {
         quotas: (0, path_1.join)(this.systemRoot, 'storage-quotas.json'),
         versions: (0, path_1.join)(this.systemRoot, 'file-versions.json'),
         userVaults: (0, path_1.join)(this.systemRoot, 'user-vaults.json'),
+        familyAlbum: (0, path_1.join)(this.systemRoot, 'family-album.json'),
+        applianceConfig: (0, path_1.join)(this.systemRoot, 'provisioning.json'),
         storageManifest: (0, path_1.join)(this.systemRoot, 'storage.json'),
     };
     onModuleInit() {
@@ -147,21 +149,27 @@ let RecoveryService = class RecoveryService {
             unindexedOnDisk,
         };
     }
-    rebuildFromMirror(actorId, preferredSource = 'hdd') {
-        const order = preferredSource === 'hdd' ? ['hdd', 'pi-local'] : ['pi-local', 'hdd'];
-        let chosenSource = null;
-        let bundle = null;
-        for (const source of order) {
-            const mirrorRoot = source === 'hdd' ? this.hddMirrorRoot : this.piLocalMirrorRoot;
-            const loaded = this.loadVerifiedBundle(mirrorRoot);
-            if (loaded) {
-                chosenSource = source;
-                bundle = loaded;
-                break;
-            }
-        }
-        if (!bundle || !chosenSource) {
-            throw new common_1.NotFoundException('No verified recovery metadata bundle found on HDD or Pi local mirror');
+    previewRebuild(preferredSource = 'hdd') {
+        const { chosenSource, bundle } = this.loadPreferredBundle(preferredSource);
+        const liveFiles = this.readArray(this.artifactPaths.files);
+        const newerLiveFiles = this.findNewerLiveFiles(liveFiles, bundle);
+        return {
+            preview: true,
+            sourceUsed: chosenSource,
+            bundleId: bundle.bundleId,
+            bundleCreatedAt: bundle.createdAt,
+            wouldOverwriteNewer: newerLiveFiles.length > 0,
+            newerLiveFileCount: newerLiveFiles.length,
+            bundleCounts: bundle.counts,
+            liveIndexedCount: liveFiles.length,
+        };
+    }
+    rebuildFromMirror(actorId, preferredSource = 'hdd', options = {}) {
+        const { chosenSource, bundle } = this.loadPreferredBundle(preferredSource);
+        const liveFiles = this.readArray(this.artifactPaths.files);
+        const newerLiveFiles = this.findNewerLiveFiles(liveFiles, bundle);
+        if (newerLiveFiles.length > 0 && !options.confirmOverwriteNewer) {
+            throw new common_1.ConflictException(`Live metadata contains ${newerLiveFiles.length} file(s) newer than bundle ${bundle.bundleId} (${bundle.createdAt}). Pass confirmOverwriteNewer=true to proceed deliberately.`);
         }
         this.atomicWriteJson(this.artifactPaths.users, bundle.artifacts.users);
         this.atomicWriteJson(this.artifactPaths.trash, bundle.artifacts.trash);
@@ -173,6 +181,9 @@ let RecoveryService = class RecoveryService {
         this.atomicWriteJson(this.artifactPaths.versions, bundle.artifacts.versions);
         if (Array.isArray(bundle.artifacts.userVaults)) {
             this.atomicWriteJson(this.artifactPaths.userVaults, bundle.artifacts.userVaults);
+        }
+        if (Array.isArray(bundle.artifacts.familyAlbum)) {
+            this.atomicWriteJson(this.artifactPaths.familyAlbum, bundle.artifacts.familyAlbum);
         }
         if (bundle.artifacts.storageManifest) {
             this.atomicWriteJson(this.artifactPaths.storageManifest, bundle.artifacts.storageManifest);
@@ -230,6 +241,21 @@ let RecoveryService = class RecoveryService {
             status: synced.status,
         };
     }
+    loadPreferredBundle(preferredSource) {
+        const order = preferredSource === 'hdd' ? ['hdd', 'pi-local'] : ['pi-local', 'hdd'];
+        for (const source of order) {
+            const mirrorRoot = source === 'hdd' ? this.hddMirrorRoot : this.piLocalMirrorRoot;
+            const loaded = this.loadVerifiedBundle(mirrorRoot);
+            if (loaded)
+                return { chosenSource: source, bundle: loaded };
+        }
+        throw new common_1.NotFoundException('No verified recovery metadata bundle found on HDD or Pi local mirror');
+    }
+    findNewerLiveFiles(liveFiles, bundle) {
+        const bundleCreatedMs = new Date(bundle.createdAt).getTime();
+        const bundleIds = new Set(bundle.artifacts.files.map((f) => String(f.id ?? '')));
+        return liveFiles.filter((f) => !f.isFolder && (!bundleIds.has(String(f.id ?? '')) || (f.modifiedAt && new Date(f.modifiedAt).getTime() > bundleCreatedMs + 1000)));
+    }
     buildBundle() {
         const artifacts = {
             users: this.readArray(this.artifactPaths.users),
@@ -242,6 +268,8 @@ let RecoveryService = class RecoveryService {
             quotas: this.readArray(this.artifactPaths.quotas),
             versions: this.readArray(this.artifactPaths.versions),
             userVaults: this.readArray(this.artifactPaths.userVaults),
+            familyAlbum: this.readArray(this.artifactPaths.familyAlbum),
+            applianceConfig: this.readSanitizedApplianceConfig(),
             storageManifest: this.readObject(this.artifactPaths.storageManifest),
         };
         const artifactChecksums = {};
@@ -382,7 +410,9 @@ let RecoveryService = class RecoveryService {
                     walk(fullPath, rel);
                 }
                 else if (entry.isFile()) {
-                    if (entry.name === 'MYNAS_VAULT_KEY.json')
+                    if (entry.name === 'MYNAS_VAULT_KEY.json'
+                        || entry.name === 'contacts-latest.vcf'
+                        || entry.name === 'contacts-latest.vcf.mynasvault')
                         continue;
                     const info = (0, fs_1.statSync)(fullPath);
                     results.push({ fullPath, relativePath: rel, size: info.size, mtime: info.mtime.toISOString() });
@@ -412,6 +442,13 @@ let RecoveryService = class RecoveryService {
         catch {
             return null;
         }
+    }
+    readSanitizedApplianceConfig() {
+        const raw = this.readObject(this.artifactPaths.applianceConfig);
+        if (!raw)
+            return null;
+        const { claimCodeHash: _claimCodeHash, ...safe } = raw;
+        return safe;
     }
     atomicWriteJson(targetPath, value) {
         (0, durable_fs_1.durableWriteJson)(targetPath, value, 0o600);
