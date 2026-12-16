@@ -1,4 +1,5 @@
-# MyNAS Plug-and-Play External USB HDD/SSD Auto-Mount Rule
-# When a customer connects any external USB storage drive (NTFS, exFAT, ext4),
-# immediately hand it to mynas-usb-automount@.service without formatting or erasing.
-ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="ntfs|exfat|ext4", TAG+="systemd", ENV{SYSTEMD_WANTS}="mynas-usb-automount@%k.service"
+# MyNAS Plug-and-Play External USB HDD/SSD Auto-Mount Rules
+# Covers both standard USB storage (ID_BUS=usb) and UASP USB-to-SATA bridges (/dev/sd*)
+# without ever formatting or erasing customer data.
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="ntfs|exfat|ext4|vfat", TAG+="systemd", ENV{SYSTEMD_WANTS}="mynas-usb-automount@%k.service"
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="sd[a-z][0-9]*", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="ntfs|exfat|ext4|vfat", TAG+="systemd", ENV{SYSTEMD_WANTS}="mynas-usb-automount@%k.service"

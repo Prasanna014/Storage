@@ -8,16 +8,14 @@ set -euo pipefail
 #   1) sudo bash scripts/install-raspberry-pi.sh (during installation)
 #   2) systemd boot unit mynas-usb-automount-boot.service (on Pi boot)
 #   3) udev rule 99-mynas-storage.rules (when customer plugs in a USB HDD/SSD)
+#   4) Admin UI button "Detect & Mount / Remount HDD / SSD"
 #
 # Strict Safety Guarantees:
 #   - NEVER formats, partitions, or erases any drive.
 #   - NEVER touches the Raspberry Pi SD card (mmcblk*) or OS root disk.
-#   - NEVER hijacks /mnt/mynas-data if an external drive is already mounted there.
-#   - Preserves 100% of existing customer files in human-readable folders.
-#
-# Usage:
-#   mynas-usb-automount.sh --scan [--no-restart] [MOUNT_POINT]
-#   mynas-usb-automount.sh <PARTITION_OR_DEVNAME> [--no-restart] [MOUNT_POINT]
+#   - NEVER hijacks /mnt/mynas-data unless explicit --remount is requested.
+#   - Works reliably with ALL USB-to-SATA / UASP enclosures (Seagate, WD, SanDisk,
+#     Samsung, etc.), even when UASP hides lsblk TRAN=usb!
 # ==============================================================================
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -62,7 +60,7 @@ fi
 
 mkdir -p "${MOUNT_POINT}"
 
-# Safety guard #1: Never disturb an already-mounted drive unless explicit --remount was requested by Owner
+# Safety guard #1: Never disturb an already-mounted drive unless explicit --remount was requested
 if mountpoint -q "${MOUNT_POINT}"; then
   if [[ "${FORCE_REMOUNT}" == "true" ]]; then
     echo "[MyNAS Auto-Mount] Syncing & cleanly unmounting ${MOUNT_POINT} before remount..."
@@ -77,87 +75,113 @@ if mountpoint -q "${MOUNT_POINT}"; then
   fi
 fi
 
-# Determine the OS root disk so we NEVER touch it
+# Determine the OS root disk so we NEVER touch it (even if booting Pi 5 from USB/NVMe)
 ROOT_SOURCE="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
-ROOT_DISK="$(lsblk -no PKNAME "${ROOT_SOURCE}" 2>/dev/null | head -n1 || true)"
+ROOT_DISK="$(lsblk -dn -o PKNAME "${ROOT_SOURCE}" 2>/dev/null | tr -d '[:space:]' || true)"
 
-is_valid_usb_data_partition() {
+is_valid_external_data_partition() {
   local part="$1"
   [[ -b "${part}" ]] || return 1
 
-  local type pkname tran fstype uuid size
-  type="$(lsblk -no TYPE "${part}" 2>/dev/null | head -n1 | tr -d '[:space:]')"
-  [[ "${type}" == "part" || "${type}" == "disk" ]] || return 1
-
-  pkname="$(lsblk -no PKNAME "${part}" 2>/dev/null | head -n1 | tr -d '[:space:]')"
-  if [[ -n "${ROOT_DISK}" && ( "${pkname}" == "${ROOT_DISK}" || "${part}" == "/dev/${ROOT_DISK}"* ) ]]; then
-    return 1
-  fi
+  # Never touch SD card, loop, RAM, or zram devices
   if [[ "${part}" == /dev/mmcblk* || "${part}" == /dev/loop* || "${part}" == /dev/ram* || "${part}" == /dev/zram* ]]; then
     return 1
   fi
 
-  # Verify disk transport is USB (external HDD/SSD enclosure)
-  local parent_dev="${part}"
-  [[ -n "${pkname}" ]] && parent_dev="/dev/${pkname}"
-  tran="$(lsblk -no TRAN "${parent_dev}" 2>/dev/null | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-  [[ "${tran}" == "usb" ]] || return 1
+  local type pkname cur_mp fstype uuid size tran
+  type="$(lsblk -dn -o TYPE "${part}" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ "${type}" == "part" || "${type}" == "disk" ]] || return 1
 
-  fstype="$(blkid -o value -s TYPE "${part}" 2>/dev/null || true)"
-  uuid="$(blkid -o value -s UUID "${part}" 2>/dev/null || true)"
-  size="$(lsblk -bno SIZE "${part}" 2>/dev/null | head -n1 | tr -d '[:space:]')"
+  # If this is a whole disk that already has child partitions, prefer its partitions instead
+  if [[ "${type}" == "disk" ]]; then
+    local child_count
+    child_count="$(lsblk -rn -o TYPE "${part}" 2>/dev/null | grep -c '^part$' || true)"
+    if [[ "${child_count}" -gt 0 ]]; then
+      return 1
+    fi
+  fi
+
+  pkname="$(lsblk -dn -o PKNAME "${part}" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -n "${ROOT_DISK}" && ( "${pkname}" == "${ROOT_DISK}" || "${part}" == "/dev/${ROOT_DISK}" || "${part}" == "/dev/${ROOT_DISK}"[0-9p]* ) ]]; then
+    return 1
+  fi
+
+  # Never touch OS system mounts (/, /boot, /boot/firmware, swap)
+  cur_mp="$(findmnt -n -o TARGET --source "${part}" 2>/dev/null || true)"
+  case "${cur_mp}" in
+    /|/boot|/boot/*|/usr|/var|/home|"[SWAP]")
+      return 1
+      ;;
+  esac
+
+  # On Raspberry Pi 5, /dev/sd* disks are always external USB drives (even when UASP bridges omit TRAN=usb).
+  # For non-/dev/sd* disks (e.g. USB NVMe), verify transport is USB.
+  if [[ "${part}" != /dev/sd* ]]; then
+    local parent_dev="${part}"
+    [[ -n "${pkname}" ]] && parent_dev="/dev/${pkname}"
+    tran="$(lsblk -dn -o TRAN "${parent_dev}" 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)"
+    [[ "${tran}" == "usb" ]] || return 1
+  fi
+
+  fstype="$(blkid -o value -s TYPE "${part}" 2>/dev/null || lsblk -dn -o FSTYPE "${part}" 2>/dev/null | tr -d '[:space:]' || true)"
+  uuid="$(blkid -o value -s UUID "${part}" 2>/dev/null || lsblk -dn -o UUID "${part}" 2>/dev/null | tr -d '[:space:]' || true)"
+  size="$(lsblk -dbn -o SIZE "${part}" 2>/dev/null | tr -d '[:space:]' || echo 0)"
 
   [[ -n "${fstype}" && -n "${uuid}" ]] || return 1
   case "${fstype}" in
-    ntfs|exfat|ext4) ;;
+    ntfs|exfat|ext4|vfat) ;;
     *) return 1 ;;
   esac
 
-  # Skip tiny system/EFI/MSR partitions (< 512 MB)
-  if [[ -n "${size}" && "${size}" -lt 536870912 ]]; then
+  # Skip small system / EFI / MSR partitions (< 1 GB)
+  if [[ "${size}" =~ ^[0-9]+$ && "${size}" -lt 1073741824 ]]; then
     return 1
   fi
   return 0
 }
 
-find_best_usb_partition() {
+find_best_external_partition() {
   local best_part=""
   local best_size=0
+  local candidates
+  candidates="$(lsblk -rnpo PATH,TYPE 2>/dev/null | awk '$2=="part" || $2=="disk" {print $1}' || true)"
   while IFS= read -r devpath; do
     [[ -n "${devpath}" ]] || continue
-    if is_valid_usb_data_partition "${devpath}"; then
+    if is_valid_external_data_partition "${devpath}"; then
       local sz
-      sz="$(lsblk -bno SIZE "${devpath}" 2>/dev/null | head -n1 | tr -d '[:space:]')"
-      sz="${sz:-0}"
+      sz="$(lsblk -dbn -o SIZE "${devpath}" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+      [[ "${sz}" =~ ^[0-9]+$ ]] || sz=0
       if [[ "${sz}" -gt "${best_size}" ]]; then
         best_size="${sz}"
         best_part="${devpath}"
       fi
     fi
-  done < <(lsblk -rnpo PATH,TYPE | awk '$2=="part" || $2=="disk" {print $1}')
+  done <<< "${candidates}"
   echo "${best_part}"
 }
 
 SELECTED_PART=""
 if [[ "${MODE}" == "scan" ]]; then
-  SELECTED_PART="$(find_best_usb_partition)"
+  SELECTED_PART="$(find_best_external_partition)"
   if [[ -z "${SELECTED_PART}" ]]; then
-    echo "[MyNAS Auto-Mount] No compatible external USB HDD/SSD partition (NTFS/exFAT/ext4) currently connected."
+    echo "[MyNAS Auto-Mount] No compatible external USB HDD/SSD partition (NTFS/exFAT/ext4/vfat >= 1GB) detected."
     exit 2
   fi
 else
   if [[ "${TARGET_DEV}" != /dev/* ]]; then
     TARGET_DEV="/dev/${TARGET_DEV}"
   fi
-  if ! is_valid_usb_data_partition "${TARGET_DEV}"; then
-    echo "[MyNAS Auto-Mount] Ignoring non-data or non-USB device: ${TARGET_DEV}"
+  if ! is_valid_external_data_partition "${TARGET_DEV}"; then
+    echo "[MyNAS Auto-Mount] Ignoring non-data or system device: ${TARGET_DEV}"
     exit 0
   fi
   SELECTED_PART="${TARGET_DEV}"
 fi
 
-FSTYPE="$(blkid -o value -s TYPE "${SELECTED_PART}")"
-UUID="$(blkid -o value -s UUID "${SELECTED_PART}")"
+FSTYPE="$(blkid -o value -s TYPE "${SELECTED_PART}" 2>/dev/null || lsblk -dn -o FSTYPE "${SELECTED_PART}" 2>/dev/null | tr -d '[:space:]')"
+UUID="$(blkid -o value -s UUID "${SELECTED_PART}" 2>/dev/null || lsblk -dn -o UUID "${SELECTED_PART}" 2>/dev/null | tr -d '[:space:]')"
+
+echo "[MyNAS Auto-Mount] Found external drive partition: ${SELECTED_PART} (FSTYPE=${FSTYPE}, UUID=${UUID})"
 
 if ! id -u mynas >/dev/null 2>&1; then
   useradd --system --home /opt/mynas --shell /usr/sbin/nologin mynas
@@ -165,15 +189,14 @@ fi
 MYNAS_UID="$(id -u mynas)"
 MYNAS_GID="$(id -g mynas)"
 
-# If Raspberry Pi OS Desktop auto-mounted this USB partition under /media/..., release it cleanly
-EXISTING_MP="$(findmnt -n -o TARGET --source "${SELECTED_PART}" 2>/dev/null | head -n1 || true)"
+# If Raspberry Pi OS Desktop auto-mounted this partition under /media/..., release it cleanly
+EXISTING_MP="$(findmnt -n -o TARGET --source "${SELECTED_PART}" 2>/dev/null | awk 'NR==1{print $0}' || true)"
 if [[ -n "${EXISTING_MP}" && "${EXISTING_MP}" != "${MOUNT_POINT}" ]]; then
-  echo "[MyNAS Auto-Mount] Releasing desktop automount at ${EXISTING_MP}..."
+  echo "[MyNAS Auto-Mount] Moving drive from Desktop automount (${EXISTING_MP}) -> ${MOUNT_POINT}..."
   if ! umount "${EXISTING_MP}" 2>/dev/null; then
-    echo "[MyNAS Auto-Mount] ${EXISTING_MP} is currently open in File Manager — attempting clean release..."
     sleep 1
     if ! umount "${EXISTING_MP}" 2>/dev/null; then
-      echo "ERROR: Could not move ${SELECTED_PART} from ${EXISTING_MP} because a File Manager window or terminal is open inside it." >&2
+      echo "ERROR: Could not unmount ${EXISTING_MP} because File Manager or a terminal is currently open inside it." >&2
       echo "Close File Manager on the Raspberry Pi desktop and re-run." >&2
       exit 3
     fi
@@ -195,6 +218,10 @@ case "${FSTYPE}" in
       FSTAB_TYPE="ntfs-3g"
       MOUNT_OPTS="uid=${MYNAS_UID},gid=${MYNAS_GID},umask=0007,noatime,windows_names,big_writes,nofail,x-systemd.device-timeout=15s"
     fi
+    ;;
+  vfat)
+    MOUNT_OPTS="uid=${MYNAS_UID},gid=${MYNAS_GID},fmask=0117,dmask=0007,noatime,flush,nofail,x-systemd.device-timeout=15s"
+    FSTAB_TYPE="vfat"
     ;;
   ext4)
     FSTAB_TYPE="ext4"
