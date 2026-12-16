@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "bundleId": "a425e22e-c9e9-4c8a-922b-ffc04bbd3b37",
-  "createdAt": "2026-12-15T17:00:33.724Z",
+  "bundleId": "4ec03815-e442-49a0-af57-0603d5287fa9",
+  "createdAt": "2026-12-15T17:10:28.591Z",
   "applianceName": "MyNAS Home",
   "artifactChecksums": {
     "users": "7827835ef947a1a187e1b224ff090c74a7d1db48eb84404e502f78f07bef94ce",
@@ -114,5 +114,5 @@
       "lastSeenAt": "2026-12-15T14:38:39.247Z"
     }
   },
-  "bundleSha256": "722162734e4b219c47acf5d1f01d3ea3b256d5ff79bd67b298e868d8e8ef6488"
+  "bundleSha256": "20a390750c1d1af847fa1f4279165c433b722bbd6467e30c36d6ac83df62927b"
 }

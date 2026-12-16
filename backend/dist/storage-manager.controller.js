@@ -32,6 +32,21 @@ __decorate([
     (0, class_validator_1.MaxLength)(128),
     __metadata("design:type", String)
 ], RegisterStorageDto.prototype, "expectedUuid", void 0);
+class RemountStorageDto {
+    device;
+    forceRemount;
+}
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(64),
+    __metadata("design:type", String)
+], RemountStorageDto.prototype, "device", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RemountStorageDto.prototype, "forceRemount", void 0);
 let StorageManagerController = class StorageManagerController {
     storageManager;
     constructor(storageManager) {
@@ -40,6 +55,9 @@ let StorageManagerController = class StorageManagerController {
     devices() { return this.storageManager.discover(); }
     registrations() { return this.storageManager.registrations(); }
     register(body) { return this.storageManager.register(body.mountPoint, body.expectedUuid); }
+    remount(body = {}) {
+        return this.storageManager.remountExternalDrive(body);
+    }
 };
 exports.StorageManagerController = StorageManagerController;
 __decorate([
@@ -61,6 +79,14 @@ __decorate([
     __metadata("design:paramtypes", [RegisterStorageDto]),
     __metadata("design:returntype", void 0)
 ], StorageManagerController.prototype, "register", null);
+__decorate([
+    (0, common_1.Post)('remount'),
+    (0, common_1.HttpCode)(200),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RemountStorageDto]),
+    __metadata("design:returntype", void 0)
+], StorageManagerController.prototype, "remount", null);
 exports.StorageManagerController = StorageManagerController = __decorate([
     (0, common_1.Controller)('storage/manager'),
     (0, auth_decorators_1.Roles)(auth_types_1.Role.ADMIN),

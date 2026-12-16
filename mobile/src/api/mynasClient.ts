@@ -398,6 +398,14 @@ export class MyNasClient {
     });
   }
 
+  remountExternalDrive(forceRemount = true) {
+    return this.request<{ mounted: boolean; executedOnHardware: boolean; message: string }>('/storage/manager/remount', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceRemount }),
+    });
+  }
+
   driveLockStatus() {
     return this.request<{
       enabled: boolean;

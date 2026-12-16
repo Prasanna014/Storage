@@ -3,6 +3,10 @@ declare class RegisterStorageDto {
     mountPoint: string;
     expectedUuid: string;
 }
+declare class RemountStorageDto {
+    device?: string;
+    forceRemount?: boolean;
+}
 export declare class StorageManagerController {
     private readonly storageManager;
     constructor(storageManager: StorageManagerService);
@@ -46,5 +50,35 @@ export declare class StorageManagerController {
         lastSeenAt: string;
     })[];
     register(body: RegisterStorageDto): import("./storage-manager.service").RegisteredStorage;
+    remount(body?: RemountStorageDto): {
+        mounted: boolean;
+        executedOnHardware: boolean;
+        mountPoint: string;
+        message: string;
+    } | {
+        detail: string;
+        message: string;
+        state: string;
+        mountPoint: string;
+        source?: undefined;
+        filesystemType?: undefined;
+        filesystemUuid?: undefined;
+        totalBytes?: undefined;
+        availableBytes?: undefined;
+        mounted: boolean;
+        executedOnHardware: boolean;
+    } | {
+        detail: string;
+        message: string;
+        state: string;
+        source: string;
+        filesystemType: string | undefined;
+        filesystemUuid: string;
+        mountPoint: string;
+        totalBytes: number;
+        availableBytes: number;
+        mounted: boolean;
+        executedOnHardware: boolean;
+    };
 }
 export {};

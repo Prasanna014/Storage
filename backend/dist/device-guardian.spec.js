@@ -598,5 +598,23 @@ describe('Phase 15: Device Guardian, Cryptographic Devices, MFA, Tailscale & Sig
         })
             .expect(401);
     }, 30_000);
+    it('provides Admin-only Remount External HDD/SSD API while blocking SD card /dev/mmcblk* paths', async () => {
+        await request(app.getHttpServer())
+            .post('/api/storage/manager/remount')
+            .set(auth(ownerAccessToken))
+            .send({ device: '/dev/mmcblk0p2' })
+            .expect(400);
+        await request(app.getHttpServer())
+            .post('/api/storage/manager/remount')
+            .set(auth(ownerAccessToken))
+            .send({ device: '/dev/sda1; rm -rf /' })
+            .expect(400);
+        const ok = await request(app.getHttpServer())
+            .post('/api/storage/manager/remount')
+            .set(auth(ownerAccessToken))
+            .send({ forceRemount: true })
+            .expect(200);
+        expect(ok.body.mountPoint).toBeTruthy();
+    });
 });
 //# sourceMappingURL=device-guardian.spec.js.map

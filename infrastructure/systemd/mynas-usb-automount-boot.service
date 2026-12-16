@@ -1,0 +1,12 @@
+[Unit]
+Description=MyNAS Boot-Time External USB HDD/SSD Auto-Detector
+After=local-fs.target systemd-udev-settle.service
+Before=mynas.service mynas-device-guardian.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/lib/mynas/mynas-usb-automount.sh --scan --no-restart
+
+[Install]
+WantedBy=multi-user.target

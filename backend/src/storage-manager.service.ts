@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { spawnSync } from 'child_process';
 import { durableWriteJson } from './durable-fs';
+import { NasService } from './nas.service';
 
 export interface RegisteredStorage {
   deviceId: string;
@@ -22,13 +23,19 @@ interface FindMountResult {
 
 @Injectable()
 export class StorageManagerService {
-  private readonly systemRoot = resolve(process.env.MYNAS_DATA_ROOT ?? join(process.cwd(), 'data'), '.nas-system');
+  private readonly dataRoot = resolve(process.env.MYNAS_DATA_ROOT ?? join(process.cwd(), 'data'));
+  private readonly systemRoot = resolve(this.dataRoot, '.nas-system');
   private readonly registrationsPath = join(this.systemRoot, 'storage-registrations.json');
-  private readonly allowedMountRoot = resolve(process.env.MYNAS_STORAGE_MOUNT_ROOT ?? '/mnt/mynas-data');
+  private readonly allowedMountRoot = resolve(process.env.MYNAS_STORAGE_MOUNT_ROOT ?? process.env.MYNAS_DATA_ROOT ?? '/mnt/mynas-data');
+  private readonly autoMountHelper = process.env.MYNAS_USB_AUTOMOUNT_HELPER || '/usr/local/lib/mynas/mynas-usb-automount.sh';
 
-  constructor() {
-    mkdirSync(this.systemRoot, { recursive: true, mode: 0o700 });
-    if (!existsSync(this.registrationsPath)) writeFileSync(this.registrationsPath, '[]\n', { mode: 0o600 });
+  constructor(@Optional() private readonly nasService?: NasService) {
+    try {
+      mkdirSync(this.systemRoot, { recursive: true, mode: 0o700 });
+      if (!existsSync(this.registrationsPath)) writeFileSync(this.registrationsPath, '[]\n', { mode: 0o600 });
+    } catch {
+      // Data root may not be mounted yet on a fresh pre-installed appliance
+    }
   }
 
   discover() {
@@ -70,6 +77,75 @@ export class StorageManagerService {
       const current = this.inspectMount(item.mountPoint);
       return { ...item, ...current, state: current.state === 'CONNECTED' && current.filesystemUuid === item.filesystemUuid ? current.state : 'DISCONNECTED' };
     });
+  }
+
+  /**
+   * Customer 1-click "Detect & Mount / Remount External HDD / SSD" action.
+   * Never formats or touches the Pi SD card (/dev/mmcblk*).
+   */
+  remountExternalDrive(options: { device?: string; forceRemount?: boolean } = {}) {
+    const cleanDevice = options.device?.trim();
+    if (cleanDevice && !/^\/dev\/(sd[a-z][0-9]{0,2}|nvme[0-9]n[0-9]p[0-9]{1,2})$/.test(cleanDevice)) {
+      throw new BadRequestException('Invalid external USB drive partition path. Only /dev/sd* or /dev/nvme* external partitions are allowed.');
+    }
+
+    if (process.platform !== 'linux') {
+      return {
+        mounted: existsSync(this.dataRoot),
+        executedOnHardware: false,
+        mountPoint: this.dataRoot,
+        message: 'Live USB HDD/SSD mount & remount runs directly on your Raspberry Pi 5 appliance.',
+      };
+    }
+
+    if (!existsSync(this.autoMountHelper)) {
+      throw new ServiceUnavailableException('USB auto-mount helper is not installed yet. Run sudo bash scripts/install-raspberry-pi.sh on the Raspberry Pi.');
+    }
+
+    const helperArg = cleanDevice
+      ? cleanDevice
+      : options.forceRemount
+        ? '--remount'
+        : '--scan';
+
+    const res = spawnSync(
+      'sudo',
+      ['-n', this.autoMountHelper, helperArg, '--no-restart', this.dataRoot],
+      { encoding: 'utf8', timeout: 25_000, windowsHide: true },
+    );
+
+    const output = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+    if (res.error || res.status !== 0) {
+      if (res.status === 2) {
+        throw new BadRequestException(
+          'No compatible external USB HDD/SSD (NTFS, exFAT, or ext4) was detected. Plug your drive into a blue USB 3.0 port and tap Detect & Mount again.',
+        );
+      }
+      if (res.status === 3) {
+        throw new ServiceUnavailableException(
+          'The external drive is currently open or busy (for example in Raspberry Pi Desktop File Manager or an active upload). Close File Manager or pause uploads and try again.',
+        );
+      }
+      throw new ServiceUnavailableException(output || 'Unable to mount/remount external HDD/SSD');
+    }
+
+    // Initialize folders & offline catalog on the freshly mounted drive without restarting the server
+    try {
+      this.nasService?.initializeMountedStorage();
+    } catch {
+      // Non-fatal if drive is already initialized
+    }
+
+    const mount = this.inspectMount(this.dataRoot);
+    return {
+      mounted: mount.state === 'CONNECTED',
+      executedOnHardware: true,
+      ...mount,
+      detail: output,
+      message: mount.state === 'CONNECTED'
+        ? `External drive ${mount.source ?? ''} (${mount.filesystemType ?? 'USB'}) is mounted and ready at ${this.dataRoot}!`
+        : 'Mount helper completed — check drive connection.',
+    };
   }
 
   private assertLinux() {

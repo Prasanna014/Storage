@@ -1,0 +1,1 @@
+mynas ALL=(root) NOPASSWD: /usr/local/lib/mynas/mynas-usb-automount.sh --scan --no-restart /mnt/*, /usr/local/lib/mynas/mynas-usb-automount.sh --remount --no-restart /mnt/*, /usr/local/lib/mynas/mynas-usb-automount.sh /dev/sd[a-z][0-9]* --no-restart /mnt/*, /usr/local/lib/mynas/mynas-usb-automount.sh /dev/nvme[0-9]n[0-9]p[0-9]* --no-restart /mnt/*

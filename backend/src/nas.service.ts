@@ -215,6 +215,20 @@ export class NasService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly familyAlbum?: FamilyAlbumService,
     @Optional() private readonly contactsService?: ContactsService,
   ) {
+    // Allow pre-installed commercial appliances to boot the Web UI cleanly even before the customer plugs in
+    // their external HDD/SSD; never touch the SD card if MYNAS_REQUIRE_MOUNTED_STORAGE=true and unmounted.
+    try {
+      this.initializeMountedStorage();
+    } catch {
+      // Storage is not mounted yet; file writes stay strictly blocked by assertDataRootMounted() until mounted.
+    }
+  }
+
+  /**
+   * Ensures required folders, metadata indexes, and offline laptop catalog exist on the mounted external HDD/SSD.
+   * Called at startup and immediately after Admin clicks "Detect & Mount / Remount HDD / SSD" in the UI.
+   */
+  initializeMountedStorage() {
     this.assertDataRootMounted();
     mkdirSync(this.filesRoot, { recursive: true });
     mkdirSync(this.trashRoot, { recursive: true, mode: 0o700 });

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "bundleId": "488de0fd-989c-4b90-bd99-a19f9df6a75e",
-  "createdAt": "2026-12-15T14:22:47.434Z",
+  "bundleId": "05508938-0129-41e4-88fa-ed29bc3e8f42",
+  "createdAt": "2026-12-15T17:05:28.586Z",
   "applianceName": "MyNAS Home",
   "artifactChecksums": {
     "users": "7827835ef947a1a187e1b224ff090c74a7d1db48eb84404e502f78f07bef94ce",
@@ -16,7 +16,7 @@
     "userVaults": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "familyAlbum": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "applianceConfig": "71e0dcfa4253f6983a5672a1f5ec31919718f25efa21f5d6d5078e7cd723116f",
-    "storageManifest": "04e01a8fd8d0c5ca2c2c575f8963d5e161d83528805e6b94673882060acea297"
+    "storageManifest": "85df57f8680b6015a05ff6f17b9fc977b6ce12e72054d376fbe4aaaed0ebe525"
   },
   "counts": {
     "users": 2,
@@ -111,8 +111,8 @@
         "uuid": null
       },
       "registeredAt": "2026-12-14T09:08:06.304Z",
-      "lastSeenAt": "2026-12-15T14:07:32.454Z"
+      "lastSeenAt": "2026-12-15T14:38:39.247Z"
     }
   },
-  "bundleSha256": "9b3df9924c181e074b2bc4c3503dca17dacc28d6970a5a43a39734314d308faf"
+  "bundleSha256": "e251af4b48fdd443196fa5d5951d4a299d0970caaa17315d16ebebd933103450"
 }

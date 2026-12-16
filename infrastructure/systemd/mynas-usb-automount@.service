@@ -1,0 +1,7 @@
+[Unit]
+Description=MyNAS Plug-and-Play USB External Drive Auto-Mount (%i)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/mynas/mynas-usb-automount.sh /dev/%i

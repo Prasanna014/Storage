@@ -72,6 +72,13 @@ let NasService = class NasService {
         this.userVault = userVault;
         this.familyAlbum = familyAlbum;
         this.contactsService = contactsService;
+        try {
+            this.initializeMountedStorage();
+        }
+        catch {
+        }
+    }
+    initializeMountedStorage() {
         this.assertDataRootMounted();
         (0, fs_1.mkdirSync)(this.filesRoot, { recursive: true });
         (0, fs_1.mkdirSync)(this.trashRoot, { recursive: true, mode: 0o700 });

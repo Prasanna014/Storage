@@ -188,3 +188,5 @@
 {"event":"recovery.metadata_synced","userId":"system-timer","fileId":"96a44aad-5877-49a4-a8ee-53ac814b9692","name":"mirrors=hdd,pi-local;sha256=91675fd41f6a","at":"2026-12-15T14:48:39.496Z"}
 {"event":"recovery.metadata_synced","userId":"system-timer","fileId":"c013f69a-7839-4bbb-8472-838d02aebf52","name":"mirrors=hdd,pi-local;sha256=dfcecd988e32","at":"2026-12-15T14:53:39.518Z"}
 {"event":"recovery.metadata_synced","userId":"system-timer","fileId":"a425e22e-c9e9-4c8a-922b-ffc04bbd3b37","name":"mirrors=hdd,pi-local;sha256=722162734e4b","at":"2026-12-15T17:00:34.666Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"05508938-0129-41e4-88fa-ed29bc3e8f42","name":"mirrors=hdd,pi-local;sha256=e251af4b48fd","at":"2026-12-15T17:05:28.745Z"}
+{"event":"recovery.metadata_synced","userId":"system-timer","fileId":"4ec03815-e442-49a0-af57-0603d5287fa9","name":"mirrors=hdd,pi-local;sha256=20a390750c1d","at":"2026-12-15T17:10:28.692Z"}

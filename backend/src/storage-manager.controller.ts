@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Roles } from './auth.decorators';
 import { Role } from './auth.types';
 import { StorageManagerService } from './storage-manager.service';
@@ -10,6 +10,17 @@ class RegisterStorageDto {
   @MinLength(1)
   @MaxLength(128)
   expectedUuid!: string;
+}
+
+class RemountStorageDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  device?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  forceRemount?: boolean;
 }
 
 @Controller('storage/manager')
@@ -25,4 +36,10 @@ export class StorageManagerController {
 
   @Post('register')
   register(@Body() body: RegisterStorageDto) { return this.storageManager.register(body.mountPoint, body.expectedUuid); }
+
+  @Post('remount')
+  @HttpCode(200)
+  remount(@Body() body: RemountStorageDto = {}) {
+    return this.storageManager.remountExternalDrive(body);
+  }
 }

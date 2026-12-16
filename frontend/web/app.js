@@ -3025,7 +3025,10 @@ async function renderManagement(kind) {
             <h2>4. External SSD / HDD Storage Security</h2>
             <p class="view-subtitle">Mount status, at-rest encryption status, SMART wear detection &amp; USB-bridge transparency.</p>
           </div>
-          <span class="pill ${storageSec.overallStatus === 'healthy' ? 'ok' : 'warn'}">${esc(storageSec.overallStatus.toUpperCase())}</span>
+          <div class="header-actions">
+            <button type="button" class="secondary-button sm" id="gd-remount-hdd-btn">🔌 Detect &amp; Remount HDD / SSD</button>
+            <span class="pill ${storageSec.overallStatus === 'healthy' ? 'ok' : 'warn'}">${esc(storageSec.overallStatus.toUpperCase())}</span>
+          </div>
         </div>
         <div class="cleanup-grid" style="margin-bottom:10px">
           <div class="cleanup-tile"><div><small>Mount Status</small><strong>${storageSec.mounted ? (storageSec.mountReadOnly ? 'READ-ONLY!' : 'Mounted & Ready') : 'Disconnected'}</strong><small>${esc(storageSec.dataRoot)}</small></div></div>
@@ -3284,6 +3287,8 @@ async function renderManagement(kind) {
         bindDeviceButtons();
       });
     });
+
+    $('#gd-remount-hdd-btn', root)?.addEventListener('click', () => void triggerExternalDriveRemount(true, 'guardian'));
 
     $('#gd-app-lock-btn', root)?.addEventListener('click', async () => {
       const nextLock = !overview.policy.appLocked;
@@ -4249,16 +4254,25 @@ async function renderManagement(kind) {
     root.innerHTML = `
       <div class="view-header">
         <div><h1 class="view-title">Storage &amp; Disaster Recovery</h1><p class="view-subtitle">External HDD/SSD health, encrypted drive unlock, personal data export, and dual-resident metadata backup for Raspberry Pi replacement.</p></div>
-        ${currentUser.role !== 'TEMPORARY_USER' ? '<button type="button" class="secondary-button sm" id="export-my-data-btn">📦 Export My Data (ZIP)</button>' : ''}
+        <div class="header-actions">
+          ${currentUser.role === 'ADMIN' ? '<button type="button" class="primary-button sm" id="storage-remount-btn">🔌 Detect &amp; Mount / Remount HDD / SSD</button>' : ''}
+          ${currentUser.role !== 'TEMPORARY_USER' ? '<button type="button" class="secondary-button sm" id="export-my-data-btn">📦 Export My Data (ZIP)</button>' : ''}
+        </div>
       </div>
 
       <div class="management-grid">
         <section class="management-card">
-          <h2>Primary Data Volume</h2>
+          <h2>Primary Data Volume (External HDD / SSD)</h2>
           <div>
             <strong>${formatBytes(storage.usedBytes)} used</strong> of ${formatBytes(storage.totalBytes)} (${pct}%)
             <div class="progress-track" style="margin:8px 0"><div class="progress-fill ${pct > 90 ? 'danger' : pct > 75 ? 'warn' : ''}" style="width:${pct}%"></div></div>
             <small style="color:var(--muted)">Available: ${formatBytes(storage.availableBytes)} · State: <span class="pill ok">${esc(health?.state || storage.status)}</span></small>
+            ${currentUser.role === 'ADMIN' ? `
+            <div class="header-actions" style="margin-top:10px">
+              <button type="button" class="secondary-button sm" id="storage-detect-mount-btn">🔍 Detect &amp; Mount New USB Drive</button>
+              <button type="button" class="quiet-button sm" id="storage-force-remount-btn">↻ Remount Current HDD / SSD</button>
+            </div>
+            <small style="display:block;margin-top:6px;color:var(--muted)">Plug in your USB HDD/SSD into a blue USB 3.0 port anytime — existing files are never formatted or erased.</small>` : ''}
           </div>
         </section>
 
@@ -4403,6 +4417,9 @@ async function renderManagement(kind) {
       </section>` : ''}
     `;
 
+    $('#storage-remount-btn', root)?.addEventListener('click', () => void triggerExternalDriveRemount(true, 'storage'));
+    $('#storage-detect-mount-btn', root)?.addEventListener('click', () => void triggerExternalDriveRemount(false, 'storage'));
+    $('#storage-force-remount-btn', root)?.addEventListener('click', () => void triggerExternalDriveRemount(true, 'storage'));
     $('#export-my-data-btn', root)?.addEventListener('click', async () => {
       try {
         toast('Packaging your personal data export (files + manifest + contacts)...');
@@ -4680,6 +4697,7 @@ async function renderManagement(kind) {
         <div><h1 class="view-title">Device Health, SMART Drives &amp; Safe Power</h1><p class="view-subtitle">Raspberry Pi 5 power-supply guard, SMART early-wear warnings, and crash-safe shutdown.</p></div>
         ${currentUser.role === 'ADMIN' ? `
         <div class="header-actions">
+          <button type="button" class="secondary-button sm" id="health-remount-hdd-btn">🔌 Remount HDD / SSD</button>
           <button type="button" class="quiet-button sm" data-hw-act="safe-eject">⏏ Safely Eject HDD</button>
           <button type="button" class="quiet-button sm" data-hw-act="safe-reboot">↻ Safe Reboot</button>
           <button type="button" class="danger-button sm" data-hw-act="safe-shutdown">⏻ Safe Shutdown</button>
@@ -4717,6 +4735,8 @@ async function renderManagement(kind) {
         </section>
       </div>
     `;
+
+    $('#health-remount-hdd-btn', root)?.addEventListener('click', () => void triggerExternalDriveRemount(true, 'health'));
 
     $$('[data-hw-act]', root).forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4933,6 +4953,22 @@ async function renderManagement(kind) {
       renderManagement('settings');
     } catch (err) { toast(err.message, 'error'); }
   });
+}
+
+async function triggerExternalDriveRemount(forceRemount = false, refreshKind = 'storage') {
+  try {
+    toast(forceRemount ? 'Detecting & remounting external USB HDD/SSD...' : 'Scanning for connected external USB HDD/SSD...');
+    const res = await apiRequest('/storage/manager/remount', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceRemount }),
+    });
+    toast(res.message || 'External drive mounted and ready!', res.executedOnHardware ? 'ok' : 'info');
+    void refreshShellTelemetry();
+    if (refreshKind) void renderManagement(refreshKind);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 /* ---------------- MASTER ROUTER ---------------- */

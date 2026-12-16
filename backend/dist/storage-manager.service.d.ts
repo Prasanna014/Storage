@@ -1,3 +1,4 @@
+import { NasService } from './nas.service';
 export interface RegisteredStorage {
     deviceId: string;
     filesystemUuid: string;
@@ -9,10 +10,13 @@ export interface RegisteredStorage {
     state: 'CONNECTED' | 'DISCONNECTED' | 'READ_ONLY' | 'UNKNOWN';
 }
 export declare class StorageManagerService {
+    private readonly nasService?;
+    private readonly dataRoot;
     private readonly systemRoot;
     private readonly registrationsPath;
     private readonly allowedMountRoot;
-    constructor();
+    private readonly autoMountHelper;
+    constructor(nasService?: NasService | undefined);
     discover(): {
         deviceId: string;
         source: string;
@@ -70,6 +74,39 @@ export declare class StorageManagerService {
         registeredAt: string;
         lastSeenAt: string;
     })[];
+    remountExternalDrive(options?: {
+        device?: string;
+        forceRemount?: boolean;
+    }): {
+        mounted: boolean;
+        executedOnHardware: boolean;
+        mountPoint: string;
+        message: string;
+    } | {
+        detail: string;
+        message: string;
+        state: string;
+        mountPoint: string;
+        source?: undefined;
+        filesystemType?: undefined;
+        filesystemUuid?: undefined;
+        totalBytes?: undefined;
+        availableBytes?: undefined;
+        mounted: boolean;
+        executedOnHardware: boolean;
+    } | {
+        detail: string;
+        message: string;
+        state: string;
+        source: string;
+        filesystemType: string | undefined;
+        filesystemUuid: string;
+        mountPoint: string;
+        totalBytes: number;
+        availableBytes: number;
+        mounted: boolean;
+        executedOnHardware: boolean;
+    };
     private assertLinux;
     private assertMountPath;
     private flatten;

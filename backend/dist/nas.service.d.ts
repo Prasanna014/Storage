@@ -143,6 +143,7 @@ export declare class NasService implements OnModuleInit, OnModuleDestroy {
     private readonly activeUploadWrites;
     private readonly maxUploadBytes;
     constructor(familyStorage: FamilyStorageService, authService: AuthService, recoveryService?: RecoveryService | undefined, userVault?: UserVaultService | undefined, familyAlbum?: FamilyAlbumService | undefined, contactsService?: ContactsService | undefined);
+    initializeMountedStorage(): void;
     onModuleInit(): void;
     onModuleDestroy(): void;
     private runDueScheduledBackups;
@@ -321,7 +322,7 @@ export declare class NasService implements OnModuleInit, OnModuleDestroy {
         updatedAt: string;
     };
     thumbnail(user: AuthenticatedUser, id: string): {
-        stream: import("stream").Readable | import("fs").ReadStream;
+        stream: import("fs").ReadStream | import("stream").Readable;
         mimeType: string;
         immutable: boolean;
     };
@@ -512,7 +513,7 @@ export declare class NasService implements OnModuleInit, OnModuleDestroy {
     previewFile(user: AuthenticatedUser, id: string): {
         file: NasFile;
         mimeType: string;
-        stream: import("stream").Readable | import("fs").ReadStream;
+        stream: import("fs").ReadStream | import("stream").Readable;
     };
     snapshotFile(user: AuthenticatedUser, id: string): FileVersion;
     listFileVersions(user: AuthenticatedUser, id: string): FileVersion[];
@@ -564,16 +565,16 @@ export declare class NasService implements OnModuleInit, OnModuleDestroy {
     };
     publicShareDownload(token: string): {
         file: NasFile;
-        stream: import("stream").Readable | import("fs").ReadStream;
+        stream: import("fs").ReadStream | import("stream").Readable;
     };
     download(user: AuthenticatedUser, id: string): {
         file: NasFile;
-        stream: import("stream").Readable | import("fs").ReadStream;
+        stream: import("fs").ReadStream | import("stream").Readable;
     };
     mediaStream(user: AuthenticatedUser, id: string, range?: string, quality?: 'auto' | '720p' | 'original'): {
         file: NasFile;
         mimeType: string;
-        stream: import("stream").Readable | import("fs").ReadStream;
+        stream: import("fs").ReadStream | import("stream").Readable;
         total: number;
         start: number;
         end: number;

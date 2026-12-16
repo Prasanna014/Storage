@@ -1052,6 +1052,20 @@ export default function App() {
               <Text style={[styles.muted, { color: mutedCol }]}>
                 Firewall: {guardianOverview?.networkSummary.firewallStatus || 'unknown'} · Storage: {guardianOverview?.storageSummary.mounted ? 'Mounted' : 'Disconnected'} · Encrypted: {guardianOverview?.storageSummary.encrypted ? 'Yes' : 'No'}
               </Text>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={async () => {
+                  try {
+                    const res = await mynasClient.remountExternalDrive(true);
+                    Alert.alert('External HDD / SSD', res.message || 'Drive detected and mounted!');
+                    await refreshData();
+                  } catch (err) {
+                    Alert.alert('Mount / Remount HDD / SSD', err instanceof Error ? err.message : 'Unable to mount external drive');
+                  }
+                }}
+              >
+                <Text style={styles.secondaryBtnTxt}>🔌 Detect &amp; Mount / Remount HDD / SSD</Text>
+              </TouchableOpacity>
             </View>
 
             <View style={[styles.card, { backgroundColor: bgSurface, borderColor: borderCol }]}>
